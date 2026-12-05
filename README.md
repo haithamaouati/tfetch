@@ -61,7 +61,7 @@ tfetch [OPTIONS]
 | `-p` | `--palette` | Show the terminal color palette |
 |  | `--ascii` | Use a built-in ASCII art (default: tux) or a custom one from a text file |
 |  | `--off` | Show the info without ASCII art |
-| `-l` | `--layout` | Show the info beside (`side`, default) or below (`below`) the banner |
+| `-l` | `--layout` | Show the info beside (`side`, default), below (`below`) or above (`above`) the banner |
 | `-d` | `--date` | Show the current date |
 | `-t` | `--time` | Show the current time (hours, minutes, seconds) |
 | `-a` | `--all` | Show all information, including `-d`, `-t`, `-p`, CPU, GPU, disk usage, and extra version details |
@@ -70,6 +70,7 @@ tfetch [OPTIONS]
 |  | `--enable` | Show only the given info lines (the opposite of `--disable`) |
 | `-u` | `--update` | Update tfetch from the GitHub repository |
 | `-v` | `--version` | Show the version and exit |
+|  | `--author` | Show the author and exit |
 | `-h` | `--help` | Show this help message and exit |
 
 ### Examples
@@ -104,9 +105,11 @@ tfetch --off
 ```
 `-l, --layout NAME`
 
-​Show the info beside (`side`, default) or below (`below`) the banner.
+​Show the info beside (`side`, default), below (`below`) or above (`above`) the banner.
 ```
 tfetch --layout below
+
+tfetch --layout above
 ```
 `-d, --date`
 
@@ -122,7 +125,7 @@ tfetch --time
 ```
 `-a, --all`
 
-​Show all information, including `-d`, `-t`, and `-p`. It also shows the CPU, the GPU and the disk usage (used / total, with the percentage in parentheses), and adds the Android version after the OS, the kernel name before the kernel version and the shell version after the shell name.
+​Show all information, including `-d`, `-t`, and `-p`. It also shows the CPU, the GPU and the disk usage (used / total), and adds the Android version after the OS, the kernel name before the kernel version and the shell version after the shell name.
 ```
 tfetch --all
 ```
@@ -162,6 +165,12 @@ tfetch --update
 ​Show the version and exit.
 ```
 tfetch --version
+```
+`--author`
+
+Show the author and exit.
+```
+tfetch --author
 ```
 `-h, --help`
 

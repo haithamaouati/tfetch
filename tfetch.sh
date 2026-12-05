@@ -7,7 +7,7 @@
 
 set -euo pipefail
 
-readonly VERSION="1.3.0"
+readonly VERSION="1.4.0"
 
 # Where -u downloads the latest script from
 # TFETCH_UPDATE_URL can override it, for example for testing
@@ -146,12 +146,14 @@ ${BOLD}Appearance:${RESET}
                              optionally, of the ASCII art
       --ascii NAME|FILE      Use a built-in ASCII art or a text file
       --off                  Show the info without ASCII art
-  -l, --layout NAME          Show the info beside (side) or below the ASCII art
+  -l, --layout NAME          Show the info beside (side), below (below) or above
+                             (above) the ASCII art
   -c, --clear                Clear the terminal screen before displaying info
 
 ${BOLD}General:${RESET}
   -u, --update               Update tfetch from the GitHub repository
   -v, --version              Show the version and exit
+      --author               Show the author and exit
   -h, --help                 Show this help message and exit
 
 COLOR is a 256-color index (0-255) or an SGR sequence such as "1;31".
@@ -162,6 +164,7 @@ ${BOLD}Examples:${RESET}
   tfetch -a
   tfetch -C 32 34 --ascii android
   tfetch --ascii ~/art.txt -l below
+  tfetch -l above
   tfetch --off -d -t
   tfetch --disable os memory
   tfetch --enable title os cpu disk
@@ -226,11 +229,11 @@ update_self() {
     exit 0
 }
 
-# Accept only the two layouts
+# Accept only the three layouts
 set_layout() {
     case ${1,,} in
-        side|below) LAYOUT=${1,,} ;;
-        *) die "unknown layout '$1' (use side or below)." 2 ;;
+        side|below|above) LAYOUT=${1,,} ;;
+        *) die "unknown layout '$1' (use side, below or above)." 2 ;;
     esac
 }
 
@@ -325,7 +328,7 @@ parse_args() {
                 ;;
             --off)         NO_ART=1 ;;
             -l|--layout)
-                (( $# >= 2 )) || die "option '$1' requires a value (side or below)." 2
+                (( $# >= 2 )) || die "option '$1' requires a value (side, below or above)." 2
                 set_layout "$2"
                 shift
                 ;;
@@ -333,6 +336,11 @@ parse_args() {
             -c|--clear)    CLEAR_SCREEN=1 ;;
             -u|--update)   update_self ;;
             -v|--version)  printf 'tfetch %s\n' "$VERSION"; exit 0 ;;
+            --author)
+                printf 'Author: Haitham Aouati\n'
+                printf 'GitHub: %sgithub.com/haithamaouati%s\n' "$UNDERLINE" "$RESET"
+                exit 0
+                ;;
             -h|--help)     usage; exit 0 ;;
             *)
                 printf 'tfetch: unknown option: %s\n' "$1" >&2
@@ -643,16 +651,16 @@ get_gpu() {
     fi
 }
 
-# Print used and total disk space of the home directory with the percentage used
+# Print used and total disk space of the home directory
 get_disk() {
     local target=${HOME:-/} total="" used="" line
     [[ -d $target ]] || target=/
     line=$(df -Pk -- "$target" 2>/dev/null | awk 'NR == 2 { print $2, $3 }' || true)
     read -r total used <<<"$line" || true
     if [[ $total =~ ^[0-9]+$ && $used =~ ^[0-9]+$ ]] && (( total > 0 )); then
-        printf '%s / %s (%d%%)' "$(format_kib "$used")" "$(format_kib "$total")" $(( used * 100 / total ))
+        printf '%s / %s' "$(format_kib "$used")" "$(format_kib "$total")"
     else
-        printf '? / ? (?%%)'
+        printf '? / ?'
     fi
 }
 
@@ -713,6 +721,8 @@ main() {
         fi
         if [[ $LAYOUT == below ]]; then
             mode="below"
+        elif [[ $LAYOUT == above ]]; then
+            mode="above"
         fi
     fi
     if [[ $mode != side ]]; then
@@ -779,6 +789,18 @@ main() {
             fi
             for (( i = 0; i < ${#info[@]}; i++ )); do
                 printf '%s\n' "${info[i]}"
+            done
+            ;;
+        above)
+            # Info on top, banner in full below it
+            for (( i = 0; i < ${#info[@]}; i++ )); do
+                printf '%s\n' "${info[i]}"
+            done
+            if (( ${#info[@]} )); then
+                printf '\n'
+            fi
+            for (( i = 0; i < ${#art[@]}; i++ )); do
+                printf '%s%s%s\n' "$BANNER_STYLE" "${art[i]}" "$RESET"
             done
             ;;
         side)
