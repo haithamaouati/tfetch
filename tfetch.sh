@@ -3,11 +3,11 @@
 # Author: Haitham Aouati
 # GitHub: github.com/haithamaouati
 # tfetch: A tiny system info script for Termux, written in pure Bash.
-# Last updated: 2026-11-20
+# Last updated: 2026-12-06
 
 set -euo pipefail
 
-readonly VERSION="1.1.0"
+readonly VERSION="1.3.0"
 
 # Where -u downloads the latest script from
 # TFETCH_UPDATE_URL can override it, for example for testing
@@ -18,6 +18,7 @@ CLEAR_SCREEN=0
 SHOW_PALETTE=0
 SHOW_DATE=0
 SHOW_TIME=0
+SHOW_ALL=0
 LAYOUT="side"
 BANNER="tux"
 HEADING_COLOR=""
@@ -26,8 +27,10 @@ ASCII_FILE=""
 NO_ART=0
 
 # Info lines that can be hidden with --disable
-readonly INFO_LINES=(title os host kernel uptime pkgs shell memory date time)
+readonly INFO_LINES=(title os host kernel uptime pkgs shell cpu gpu memory disk date time)
 declare -A DISABLED=()
+declare -A ENABLED=()
+ENABLE_MODE=0
 
 # Custom banner and info rows
 CUSTOM_ART=()
@@ -131,8 +134,12 @@ ${BOLD}Information:${RESET}
   -d, --date                 Show the current date
   -t, --time                 Show the current time (hours, minutes, seconds)
   -p, --palette              Show the terminal color palette
-  -a, --all                  Show all information (same as -d -t -p)
+  -a, --all                  Show all information (-d -t -p), plus CPU, GPU and
+                             disk usage and extra version details
       --disable NAME...      Hide the given info lines (see Info lines below)
+      --enable NAME...       Show only the given info lines, the opposite of
+                             --disable (also shows cpu, gpu, disk, date and time
+                             without -a, -d or -t)
 
 ${BOLD}Appearance:${RESET}
   -C, --color COLOR [COLOR]  Set the bold color of the info labels and,
@@ -157,6 +164,7 @@ ${BOLD}Examples:${RESET}
   tfetch --ascii ~/art.txt -l below
   tfetch --off -d -t
   tfetch --disable os memory
+  tfetch --enable title os cpu disk
 EOF
 }
 
@@ -234,46 +242,66 @@ set_colors() {
     fi
 }
 
-# Mark info lines as hidden, names can be separated by commas
-add_disabled() {
+# Add info line names to the DISABLED or ENABLED set, names can be separated by commas
+add_lines() {
+    local -n set=$1
     local item name
     local -a items
-    IFS=, read -ra items <<<"$1"
+    IFS=, read -ra items <<<"$2"
     for item in "${items[@]}"; do
         name=${item,,}
         [[ -n $name ]] || continue
         if [[ " ${INFO_LINES[*]} " == *" $name "* ]]; then
-            DISABLED[$name]=1
+            set[$name]=1
         else
             die "unknown info line '$item' (available: $(list_info_lines))." 2
         fi
     done
 }
 
+# Succeed when an info line is not hidden and, with --enable, is in the chosen set
+row_wanted() {
+    [[ -z ${DISABLED[$1]:-} ]] || return 1
+    (( ! ENABLE_MODE )) || [[ -n ${ENABLED[$1]:-} ]]
+}
+
 parse_args() {
+    local opt
     while (( $# )); do
         case $1 in
             -d|--date|--datetime) SHOW_DATE=1 ;;
             -t|--time)     SHOW_TIME=1 ;;
             -p|--palette)  SHOW_PALETTE=1 ;;
             -a|--all)
+                SHOW_ALL=1
                 SHOW_DATE=1
                 SHOW_TIME=1
                 SHOW_PALETTE=1
                 ;;
-            --disable)
+            --disable|--enable)
                 (( $# >= 2 )) && [[ $2 != -* ]] || die "option '$1' requires at least one info line name." 2
+                opt=$1
+                [[ $opt == --enable ]] && ENABLE_MODE=1
                 shift
                 # Take every name up to the next option
                 while (( $# )) && [[ $1 != -* ]]; do
-                    add_disabled "$1"
+                    if [[ $opt == --enable ]]; then
+                        add_lines ENABLED "$1"
+                    else
+                        add_lines DISABLED "$1"
+                    fi
                     shift
                 done
                 continue
                 ;;
             --disable=*)
                 [[ -n ${1#*=} ]] || die "option '--disable' requires at least one info line name." 2
-                add_disabled "${1#*=}"
+                add_lines DISABLED "${1#*=}"
+                ;;
+            --enable=*)
+                [[ -n ${1#*=} ]] || die "option '--enable' requires at least one info line name." 2
+                ENABLE_MODE=1
+                add_lines ENABLED "${1#*=}"
                 ;;
             -C|--color)
                 (( $# >= 2 )) || die "option '$1' requires a color." 2
@@ -419,14 +447,36 @@ get_uname() {
     uname "$1" 2>/dev/null || printf 'unknown'
 }
 
+# Print the OS name, with the Android version after it when -a is used
+get_os() {
+    local name ver=""
+    name=$(get_uname -o)
+    if (( SHOW_ALL )) && [[ ${name,,} == android ]] && command -v getprop >/dev/null 2>&1; then
+        ver=$(getprop ro.build.version.release 2>/dev/null || true)
+        if [[ -n $ver ]]; then
+            name+=" $ver"
+        fi
+    fi
+    printf '%s' "$name"
+}
+
+# Print the kernel version, with the kernel name before it when -a is used
 get_kernel() {
-    local raw
+    local raw name=""
     raw=$(uname -r 2>/dev/null || true)
     if [[ $raw =~ ^[0-9]+(\.[0-9]+)* ]]; then
-        printf '%s' "${BASH_REMATCH[0]}"
+        raw=${BASH_REMATCH[0]}
     else
         printf 'unknown'
+        return 0
     fi
+    if (( SHOW_ALL )); then
+        name=$(uname -s 2>/dev/null || true)
+        if [[ -n $name ]]; then
+            raw="$name $raw"
+        fi
+    fi
+    printf '%s' "$raw"
 }
 
 # Print seconds since boot, or nothing when no source works
@@ -519,13 +569,90 @@ get_memory() {
     fi
 }
 
-# Print the name of the login shell
+# Print the name of the login shell, with its version after it when -a is used
 get_shell() {
-    local sh=${SHELL:-}
-    if [[ -n $sh ]]; then
-        printf '%s' "${sh##*/}"
+    local sh=${SHELL:-} name out=""
+    if [[ -z $sh ]]; then
+        printf 'unknown'
+        return 0
+    fi
+    name=${sh##*/}
+    if (( SHOW_ALL )) && [[ -x $sh ]]; then
+        out=$("$sh" --version 2>/dev/null </dev/null | head -n 1 || true)
+        if [[ $out =~ [0-9]+(\.[0-9]+)+ ]]; then
+            name+=" ${BASH_REMATCH[0]}"
+        fi
+    fi
+    printf '%s' "$name"
+}
+
+# Print the CPU model and core count, Android properties first
+get_cpu() {
+    local model="" maker="" cores="" key val
+    if command -v getprop >/dev/null 2>&1; then
+        model=$(getprop ro.soc.model 2>/dev/null || true)
+        if [[ -n $model ]]; then
+            maker=$(getprop ro.soc.manufacturer 2>/dev/null || true)
+            if [[ -n $maker && $model != "$maker"* ]]; then
+                model="$maker $model"
+            fi
+        fi
+    fi
+    if [[ -z $model ]]; then
+        {
+            while IFS=: read -r key val; do
+                case $key in
+                    Hardware*|"model name"*)
+                        val=${val#"${val%%[![:space:]]*}"}
+                        if [[ -n $val ]]; then
+                            model=$val
+                            break
+                        fi
+                        ;;
+                esac
+            done </proc/cpuinfo
+        } 2>/dev/null || true
+    fi
+    if [[ -z $model ]] && command -v getprop >/dev/null 2>&1; then
+        model=$(getprop ro.board.platform 2>/dev/null || true)
+    fi
+    model=${model:-$(uname -m 2>/dev/null || true)}
+    model=${model:-unknown}
+
+    cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || true)
+    if [[ $cores =~ ^[1-9][0-9]*$ ]]; then
+        printf '%s (%s cores)' "$model" "$cores"
+    else
+        printf '%s' "$model"
+    fi
+}
+
+# Print the GPU family, Android does not expose the exact model without root
+get_gpu() {
+    local gpu=""
+    if command -v getprop >/dev/null 2>&1; then
+        gpu=$(getprop ro.hardware.egl 2>/dev/null || true)
+        if [[ -z $gpu ]]; then
+            gpu=$(getprop ro.hardware.vulkan 2>/dev/null || true)
+        fi
+    fi
+    if [[ -n $gpu ]]; then
+        printf '%s' "${gpu^}"
     else
         printf 'unknown'
+    fi
+}
+
+# Print used and total disk space of the home directory with the percentage used
+get_disk() {
+    local target=${HOME:-/} total="" used="" line
+    [[ -d $target ]] || target=/
+    line=$(df -Pk -- "$target" 2>/dev/null | awk 'NR == 2 { print $2, $3 }' || true)
+    read -r total used <<<"$line" || true
+    if [[ $total =~ ^[0-9]+$ && $used =~ ^[0-9]+$ ]] && (( total > 0 )); then
+        printf '%s / %s (%d%%)' "$(format_kib "$used")" "$(format_kib "$total")" $(( used * 100 / total ))
+    else
+        printf '? / ? (?%%)'
     fi
 }
 
@@ -542,7 +669,7 @@ get_time() {
 add_row() {
     local label=$1
     shift
-    [[ -z ${DISABLED[$label]:-} ]] || return 0
+    row_wanted "$label" || return 0
     LABELS+=("$label")
     VALUES+=("$("$@")")
 }
@@ -593,22 +720,31 @@ main() {
     fi
 
     # Info rows, hidden lines are skipped before any work is done
-    add_row os get_uname -o
+    add_row os get_os
     add_row host get_uname -m
     add_row kernel get_kernel
     add_row uptime get_uptime
     add_row pkgs get_pkgs
     add_row shell get_shell
+    if (( SHOW_ALL )) || [[ -n ${ENABLED[cpu]:-} ]]; then
+        add_row cpu get_cpu
+    fi
+    if (( SHOW_ALL )) || [[ -n ${ENABLED[gpu]:-} ]]; then
+        add_row gpu get_gpu
+    fi
     add_row memory get_memory
-    if (( SHOW_DATE )); then
+    if (( SHOW_ALL )) || [[ -n ${ENABLED[disk]:-} ]]; then
+        add_row disk get_disk
+    fi
+    if (( SHOW_DATE )) || [[ -n ${ENABLED[date]:-} ]]; then
         add_row date get_date
     fi
-    if (( SHOW_TIME )); then
+    if (( SHOW_TIME )) || [[ -n ${ENABLED[time]:-} ]]; then
         add_row time get_time
     fi
 
     # Build the final text of every info line
-    if [[ -z ${DISABLED[title]:-} ]]; then
+    if row_wanted title; then
         local user_name host_name
         user_name=${USER:-$(id -un 2>/dev/null || true)}
         user_name=${user_name:-unknown}

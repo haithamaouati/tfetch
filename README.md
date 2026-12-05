@@ -21,13 +21,14 @@
   - Username and hostname
   - OS, architecture, kernel
   - Uptime, installed packages, shell, memory
+  - With `-a`: CPU, GPU, disk usage, and extra version details (Android version, kernel name, shell version)
   - Current date and time
   - Color palette
 - Works offline — no external dependencies
 - Fast, lightweight, and silent on errors
 - ASCII art included (tux, android and term)
 - Use your own ASCII art from a file, or show no ASCII art at all
-- Choose which info lines to show
+- Choose which info lines to show or hide
 
 ## Installation
 
@@ -63,9 +64,10 @@ tfetch [OPTIONS]
 | `-l` | `--layout` | Show the info beside (`side`, default) or below (`below`) the banner |
 | `-d` | `--date` | Show the current date |
 | `-t` | `--time` | Show the current time (hours, minutes, seconds) |
-| `-a` | `--all` | Show all information, including `-d`, `-t`, and `-p` |
+| `-a` | `--all` | Show all information, including `-d`, `-t`, `-p`, CPU, GPU, disk usage, and extra version details |
 | `-C`| `--color` | Set bold color for info labels and, optionally, for the ASCII art: one or two values, each a 256-color index (0-255) or an SGR sequence such as "1;31" |
 |  | `--disable` | Hide the given info lines |
+|  | `--enable` | Show only the given info lines (the opposite of `--disable`) |
 | `-u` | `--update` | Update tfetch from the GitHub repository |
 | `-v` | `--version` | Show the version and exit |
 | `-h` | `--help` | Show this help message and exit |
@@ -120,7 +122,7 @@ tfetch --time
 ```
 `-a, --all`
 
-​Show all information, including `-d`, `-t`, and `-p`.
+​Show all information, including `-d`, `-t`, and `-p`. It also shows the CPU, the GPU and the disk usage (used / total, with the percentage in parentheses), and adds the Android version after the OS, the kernel name before the kernel version and the shell version after the shell name.
 ```
 tfetch --all
 ```
@@ -139,9 +141,15 @@ tfetch -C 32 34
 ```
 `--disable NAME...`
 
-​Hide the given info lines. Names can be separated by spaces or commas: `title`, `os`, `host`, `kernel`, `uptime`, `pkgs`, `shell`, `memory`, `date` and `time`.
+​Hide the given info lines. Names can be separated by spaces or commas: `title`, `os`, `host`, `kernel`, `uptime`, `pkgs`, `shell`, `cpu`, `gpu`, `memory`, `disk`, `date` and `time`.
 ```
 tfetch --disable os memory
+```
+`--enable NAME...`
+
+Show only the given info lines, the opposite of `--disable`. Names are the same and can be separated by spaces or commas. It also shows `cpu`, `gpu`, `disk`, `date` and `time` without `-a`, `-d` or `-t`. If used with `--disable`, a name given to both is hidden.
+```
+tfetch --enable title os cpu disk
 ```
 `-u, --update`
 
