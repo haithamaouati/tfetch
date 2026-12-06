@@ -67,7 +67,7 @@ tfetch [OPTIONS]
 |  | `--off` | Show the info without ASCII art |
 |  | `--upper` | Show the info labels in upper case |
 |  | `--separator` | Put a short text (up to 5 characters) after every info label |
-|  | `--quote` | Show a text below the info (up to 200 characters) |
+|  | `--quote` | Show a text as the last info line, between quotation marks (up to 200 characters) |
 | `-l` | `--layout` | Show the info beside (`side`, default), below (`below`) or above (`above`) the banner |
 | `-a` | `--all` | Show all information, including `-p`, date, time, device, CPU, GPU, disk, battery, and extra version details |
 | `-C`| `--color` | Set the colors of the ASCII art, the titles and the output, in that order (one to three values). Each is a color name, a 256-color index (0-255) or an SGR sequence such as "1;31" |
@@ -159,7 +159,7 @@ tfetch -C "1;31"
 The `--color=` form takes the three colors separated by colons: `--color=blue:green:white`.
 `--disable NAME...`
 
-​Hide the given info lines. Names can be separated by spaces or commas: `title`, `os`, `host`, `device`, `kernel`, `uptime`, `pkgs`, `shell`, `cpu`, `gpu`, `memory`, `disk`, `battery`, `date` and `time`.
+​Hide the given info lines. Names can be separated by spaces or commas: `title`, `os`, `host`, `device`, `kernel`, `uptime`, `pkgs`, `shell`, `cpu`, `gpu`, `memory`, `disk`, `battery`, `date`, `time` and `quote`.
 ```
 tfetch --disable os memory
 ```
@@ -203,9 +203,12 @@ tfetch --upper --separator ":"
 ```
 `--quote TEXT`
 
-Show a text below the info, in italic and in the output color. It is not an info line, so `--enable` and `--disable` do not affect it, and `--plain` does not print it.
+Show a text as the last info line, named `quote` and between curly quotation marks. It is an info line like the others: it takes the output color, follows `--upper` and `--separator`, and can be hidden with `--disable quote`. With `--enable` it is still shown after the named lines, unless you name `quote` to choose its place. `--plain` prints the text without the quotation marks.
 ```
-tfetch --quote "hello world"
+tfetch --quote "Hello world."
+
+# quote “Hello world.”
+tfetch --enable title os quote --quote "Hello world."
 ```
 `--config FILE`, `--no-config`
 

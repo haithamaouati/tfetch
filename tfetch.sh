@@ -7,7 +7,7 @@
 
 set -euo pipefail
 
-readonly VERSION="1.9.0"
+readonly VERSION="1.9.1"
 
 # Where -u downloads the latest script from
 # TFETCH_UPDATE_URL can override it, for example for testing
@@ -34,7 +34,7 @@ declare -rA COLOR_NAMES=(
 )
 
 # Info lines in display order, these are the names --enable and --disable accept
-readonly INFO_LINES=(title os host device kernel uptime pkgs shell cpu gpu memory disk battery date time)
+readonly INFO_LINES=(title os host device kernel uptime pkgs shell cpu gpu memory disk battery date time quote)
 
 # Settings, changed by the config file and the options
 CLEAR_SCREEN=0
@@ -93,7 +93,6 @@ readonly USE_COLOR BOLD UNDERLINE RESET
 # BANNER_STYLES is indexed 1 to 9 like the color markers in the banners
 HEADING=""
 VALUE_STYLE=""
-QUOTE_STYLE=""
 BANNER_STYLE=""
 BANNER_STYLES=()
 
@@ -226,7 +225,8 @@ ${BOLD}Appearance:${RESET}
   -c, --clear                Clear the terminal screen before displaying info
       --upper                Show the info labels in upper case
       --separator TEXT       Put TEXT after every info label (up to ${MAX_SEPARATOR} characters)
-      --quote TEXT           Show TEXT below the info (up to ${MAX_QUOTE} characters)
+      --quote TEXT           Show TEXT as the last info line, between quotation
+                             marks (up to ${MAX_QUOTE} characters)
 
 ${BOLD}General:${RESET}
       --config FILE          Read the settings from FILE
@@ -306,7 +306,7 @@ set_separator() {
     SEPARATOR=$1
 }
 
-# Accept a short text without control characters to show below the info
+# Accept a short text without control characters for the quote line
 set_quote() {
     [[ -n $1 ]] || die "option '--quote' requires a text." 2
     [[ $1 != *[[:cntrl:]]* ]] || die "the quote cannot contain control characters." 2
@@ -606,11 +606,6 @@ build_styles() {
         fi
     done
     BANNER_STYLE=${BANNER_STYLES[1]:-}
-
-    # The quote is italic and takes the output color
-    if (( USE_COLOR )); then
-        QUOTE_STYLE=$'\e[3m'$VALUE_STYLE
-    fi
 }
 
 # Banner
@@ -1098,6 +1093,18 @@ get_time() {
     printf -v REPLY '%(%H:%M:%S)T' -1
 }
 
+# Print the quote between curly quotation marks, plain output keeps the text as it is
+get_quote() {
+    REPLY=""
+    if [[ -z $QUOTE ]]; then
+        return 0
+    elif (( PLAIN )); then
+        REPLY=$QUOTE
+    else
+        REPLY="“${QUOTE}”"
+    fi
+}
+
 # Doctor, explains what this device lets tfetch read
 
 # Print one result: ok, warn or fail, the info line and the detail
@@ -1279,6 +1286,7 @@ update_self() {
 is_default_line() {
     case $1 in
         title|os|host|kernel|uptime|pkgs|shell|memory) return 0 ;;
+        quote) [[ -n $QUOTE ]] ;;
         *) (( SHOW_ALL )) ;;
     esac
 }
@@ -1318,6 +1326,10 @@ add_disks() {
 collect_rows() {
     local name
     local -a order=("${INFO_LINES[@]}")
+    # A quote given with --quote is shown even when --enable does not name it
+    if (( ENABLE_MODE )) && [[ -n $QUOTE ]]; then
+        mark_enabled quote
+    fi
     if (( ENABLE_MODE )); then
         order=("${ENABLE_ORDER[@]}")
     fi
@@ -1428,11 +1440,6 @@ render() {
             print_side
             ;;
     esac
-
-    # The quote and the palette line up with the info
-    if [[ -n $QUOTE ]]; then
-        printf '\n%*s%s%s%s\n' "$ART_WIDTH" '' "$QUOTE_STYLE" "$QUOTE" "${QUOTE_STYLE:+$RESET}"
-    fi
 
     # The palette is made of colors, so it needs a color terminal
     if (( SHOW_PALETTE && USE_COLOR )); then
