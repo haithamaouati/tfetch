@@ -7,35 +7,66 @@
 
 set -euo pipefail
 
-readonly VERSION="1.4.0"
+readonly VERSION="1.7.0"
 
 # Where -u downloads the latest script from
 # TFETCH_UPDATE_URL can override it, for example for testing
 readonly UPDATE_URL="https://raw.githubusercontent.com/haithamaouati/tfetch/main/tfetch.sh"
 
-# Default settings
+# Fixed sizes
+readonly MIN_LABEL_WIDTH=7
+readonly BAR_WIDTH=10
+readonly BAR_FULL="█"
+readonly BAR_EMPTY="░"
+readonly MAX_SEPARATOR=5
+
+# Color names and their SGR codes
+declare -rA COLOR_NAMES=(
+    [black]=30 [red]=31 [green]=32 [yellow]=33
+    [blue]=34 [magenta]=35 [cyan]=36 [white]=37 [default]=39
+    [light_black]=90 [light_red]=91 [light_green]=92 [light_yellow]=93
+    [light_blue]=94 [light_magenta]=95 [light_cyan]=96 [light_white]=97
+)
+
+# Info lines in display order, these are the names --enable and --disable accept
+readonly INFO_LINES=(title os host device kernel uptime pkgs shell cpu gpu memory disk battery date time)
+
+# Settings, changed by the config file and the options
 CLEAR_SCREEN=0
 SHOW_PALETTE=0
-SHOW_DATE=0
-SHOW_TIME=0
 SHOW_ALL=0
+SHOW_BAR=0
+SHOW_PERCENT=0
+UPPER_LABELS=0
+PLAIN=0
+NO_ART=0
 LAYOUT="side"
 BANNER="tux"
-HEADING_COLOR=""
-BANNER_COLOR=""
 ASCII_FILE=""
-NO_ART=0
-
-# Info lines that can be hidden with --disable
-readonly INFO_LINES=(title os host kernel uptime pkgs shell cpu gpu memory disk date time)
+SEPARATOR=""
+BANNER_COLORS=()
+HEADING_COLOR=""
+VALUE_COLOR=""
+DISK_PATHS=()
 declare -A DISABLED=()
 declare -A ENABLED=()
+ENABLE_ORDER=()
 ENABLE_MODE=0
 
-# Custom banner and info rows
+# Config file, its lines are turned into options and placed before the real ones
+CONFIG_FILE=""
+CONFIG_EXPLICIT=0
+USE_CONFIG=1
+CONFIG_ARGS=()
+
+# Custom banner, info rows and the result of the last helper call
 CUSTOM_ART=()
 LABELS=()
 VALUES=()
+REPLY=""
+
+# Output of a single uname call, filled by read_uname
+UNAME_S="" UNAME_R="" UNAME_M="" UNAME_O=""
 
 # Use colors only on a real terminal and respect NO_COLOR
 if [[ -t 1 && -z ${NO_COLOR:-} && ${TERM:-} != dumb ]]; then
@@ -52,9 +83,12 @@ if (( USE_COLOR )); then
 fi
 readonly USE_COLOR BOLD UNDERLINE RESET
 
-# Styles for labels and banner, set after the arguments are parsed
+# Styles for the titles, the output and the banner, set after the arguments are parsed
+# BANNER_STYLES is indexed 1 to 9 like the color markers in the banners
 HEADING=""
+VALUE_STYLE=""
 BANNER_STYLE=""
+BANNER_STYLES=()
 
 # Temporary file used by the updater
 TMP_FILE=""
@@ -70,35 +104,53 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
 
 # Banners, add a new one by defining another ART_NAME array
-# Rules: 7 lines, all the same width, single quotes
+# Rules: 7 lines, all the same width, single quotes unless the art has one
 # A banner that breaks the rules is shown in full above the info
+# {1} to {9} switch to the matching ASCII art color given with -C, {1} is the base color
+# Credit the artist in a comment when the art is not your own
 readonly ART_TUX=(
 '     ___    '
 '    (.· |   '
-'    (<> |   '
+'    ({2}<>{1} |   '
 '   / __  \  '
 '  ( /  \ /| '
 ' _/\ __)/_) '
-' \/-____\/  '
+' {2}\/{1}-____{2}\/{1}  '
 )
 readonly ART_ANDROID=(
 '                    '
 '  ;,           ,;   '
 "   ';,.-----.,;'    "
 "  ,'           ',   "
-' /    O     O    \  '
+' /    {2}O{1}     {2}O{1}    \  '
 '|                 | '
 "'-----------------' "
 )
+readonly ART_ANDROID_SMALL=(
+'              '
+'   \    /     '
+' .--------.   '
+'/ {2}o{1}      {2}o{1} \  '
+'|          |  '
+"'----------'  "
+'              '
+)
 readonly ART_TERM=(
 ' __________   '
-'| >_       |  '
+'| {2}>_{1}       |  '
 '|          |  '
 '|  ~ $ ls  |  '
 '|          |  '
 '|__________|  '
 '   _|__|_     '
 )
+
+# Small messages
+
+die() {
+    printf 'tfetch: %s\n' "$1" >&2
+    exit "${2:-1}"
+}
 
 # Print the available banner names
 list_banners() {
@@ -112,11 +164,16 @@ list_banners() {
     printf '%s' "${names%, }"
 }
 
-# Print the info line names that --disable accepts
+# Print the info line names that --enable and --disable accept
 list_info_lines() {
     local names
     printf -v names '%s, ' "${INFO_LINES[@]}"
     printf '%s' "${names%, }"
+}
+
+# Print the default config file path
+default_config() {
+    printf '%s' "${TFETCH_CONFIG:-${XDG_CONFIG_HOME:-${HOME:-}/.config}/tfetch/config}"
 }
 
 usage() {
@@ -131,50 +188,62 @@ A tiny system info script for Termux, written in pure Bash.
 ${BOLD}Usage:${RESET} tfetch [OPTIONS]
 
 ${BOLD}Information:${RESET}
-  -d, --date                 Show the current date
-  -t, --time                 Show the current time (hours, minutes, seconds)
   -p, --palette              Show the terminal color palette
-  -a, --all                  Show all information (-d -t -p), plus CPU, GPU and
-                             disk usage and extra version details
+  -a, --all                  Show all information (-p), plus date, time, device,
+                             CPU, GPU, disk and battery and extra version details
       --disable NAME...      Hide the given info lines (see Info lines below)
-      --enable NAME...       Show only the given info lines, the opposite of
-                             --disable (also shows cpu, gpu, disk, date and time
-                             without -a, -d or -t)
+      --enable NAME...       Show only the given info lines in the order given,
+                             the opposite of --disable (also shows date, time,
+                             device, cpu, gpu, disk and battery without -a)
+      --disk PATH            Also show the disk usage of PATH (can be repeated)
+      --bar                  Draw a bar for the memory and disk usage
+      --percent              Show the memory and disk usage as a percentage
+      --plain                Print only the values, one per line, for scripts
 
 ${BOLD}Appearance:${RESET}
-  -C, --color COLOR [COLOR]  Set the bold color of the info labels and,
-                             optionally, of the ASCII art
+  -C, --color COLOR...       Set the colors of the ASCII art, the titles and the
+                             output, in that order (one to three values)
       --ascii NAME|FILE      Use a built-in ASCII art or a text file
       --off                  Show the info without ASCII art
   -l, --layout NAME          Show the info beside (side), below (below) or above
                              (above) the ASCII art
   -c, --clear                Clear the terminal screen before displaying info
+      --upper                Show the info labels in upper case
+      --separator TEXT       Put TEXT after every info label (up to ${MAX_SEPARATOR} characters)
 
 ${BOLD}General:${RESET}
+      --config FILE          Read the settings from FILE
+      --no-config            Do not read a config file
+      --doctor               Check which info lines this device can read
   -u, --update               Update tfetch from the GitHub repository
   -v, --version              Show the version and exit
       --author               Show the author and exit
   -h, --help                 Show this help message and exit
 
-COLOR is a 256-color index (0-255) or an SGR sequence such as "1;31".
+COLOR is a name, a 256-color index (0-255) or an SGR sequence such as "1;31".
+Names: black, red, green, yellow, blue, magenta, cyan, white, default and
+light_black, light_red, light_green, light_yellow, light_blue, light_magenta,
+light_cyan, light_white. The ASCII art value can hold up to nine colors separated
+by commas, for the {1} to {9} markers of the art.
 Built-in ASCII art: $(list_banners)
 Info lines: $(list_info_lines)
+Config file: $(default_config)
 
 ${BOLD}Examples:${RESET}
   tfetch -a
-  tfetch -C 32 34 --ascii android
+  tfetch -C blue green white --ascii android
+  tfetch -C blue,yellow green
   tfetch --ascii ~/art.txt -l below
   tfetch -l above
-  tfetch --off -d -t
+  tfetch --enable title os date time
   tfetch --disable os memory
   tfetch --enable title os cpu disk
+  tfetch --enable memory --bar --percent
+  tfetch --plain --enable memory
 EOF
 }
 
-die() {
-    printf 'tfetch: %s\n' "$1" >&2
-    exit "${2:-1}"
-}
+# Option helpers
 
 # Use a built-in banner when the name matches an ART_ array, otherwise a file
 set_art() {
@@ -186,6 +255,943 @@ set_art() {
         ASCII_FILE=$1
     fi
 }
+
+# Accept only the three layouts
+set_layout() {
+    case ${1,,} in
+        side|below|above) LAYOUT=${1,,} ;;
+        *) die "unknown layout '$1' (use side, below or above)." 2 ;;
+    esac
+}
+
+# Set the colors of the ASCII art, the titles and the output, in that order
+# The art value can hold several colors separated by commas, for the {1} to {9} markers
+set_colors() {
+    BANNER_COLORS=()
+    IFS=, read -ra BANNER_COLORS <<<"${1:-}"
+    HEADING_COLOR=${2:-}
+    VALUE_COLOR=${3:-}
+}
+
+# Split "art:titles:output" into the three colors, used by --color=
+set_colors_text() {
+    local -a roles
+    IFS=: read -ra roles <<<"$1"
+    set_colors "${roles[@]}"
+}
+
+# Accept a short text without control characters between a label and its value
+set_separator() {
+    [[ $1 != *[[:cntrl:]]* ]] || die "the separator cannot contain control characters." 2
+    (( ${#1} <= MAX_SEPARATOR )) || die "the separator can have at most ${MAX_SEPARATOR} characters." 2
+    SEPARATOR=$1
+}
+
+# Remember an extra directory for the disk line, a leading ~/ is expanded
+add_disk_path() {
+    local path=${1/#\~\//${HOME:-}/}
+    [[ -d $path ]] || die "'$1' is not a directory." 2
+    DISK_PATHS+=("$path")
+}
+
+# Check every name of a comma separated list and pass it to the callback
+each_line_name() {
+    local callback=$1 item name
+    local -a items
+    IFS=, read -ra items <<<"$2"
+    for item in "${items[@]}"; do
+        name=${item,,}
+        [[ -n $name ]] || continue
+        [[ " ${INFO_LINES[*]} " == *" $name "* ]] \
+            || die "unknown info line '$item' (available: $(list_info_lines))." 2
+        "$callback" "$name"
+    done
+}
+
+mark_disabled() {
+    DISABLED[$1]=1
+}
+
+# Remember the order of the names, --enable shows the lines in that order
+mark_enabled() {
+    ENABLE_MODE=1
+    if [[ -z ${ENABLED[$1]:-} ]]; then
+        ENABLED[$1]=1
+        ENABLE_ORDER+=("$1")
+    fi
+}
+
+# Config file, nothing in it is sourced or evaluated
+
+# Remove the spaces around a text, the result is in REPLY
+trim() {
+    REPLY=${1#"${1%%[![:space:]]*}"}
+    REPLY=${REPLY%"${REPLY##*[![:space:]]}"}
+}
+
+# Find --config and --no-config before the real parsing, because the config comes first
+locate_config() {
+    CONFIG_FILE=$(default_config)
+    while (( $# )); do
+        case $1 in
+            --config)
+                (( $# >= 2 )) || die "option '--config' requires a file." 2
+                CONFIG_FILE=$2
+                CONFIG_EXPLICIT=1
+                shift
+                ;;
+            --config=*)
+                CONFIG_FILE=${1#*=}
+                CONFIG_EXPLICIT=1
+                ;;
+            --no-config) USE_CONFIG=0 ;;
+        esac
+        shift
+    done
+}
+
+# Turn one config setting into the matching option
+add_config_option() {
+    local where=$1 key=$2 value=$3
+    case $key in
+        color)
+            [[ -n $value ]] || die "$where: '$key' needs a value." 2
+            # Spaces separate the art, titles and output colors
+            while [[ $value == *"  "* ]]; do
+                value=${value//  / }
+            done
+            CONFIG_ARGS+=("--color=${value// /:}")
+            ;;
+        disable|enable)
+            [[ -n $value ]] || die "$where: '$key' needs a value." 2
+            CONFIG_ARGS+=("--$key=${value// /,}")
+            ;;
+        ascii|disk)
+            [[ -n $value ]] || die "$where: '$key' needs a value." 2
+            CONFIG_ARGS+=("--$key=${value/#\~\//${HOME:-}/}")
+            ;;
+        layout|separator)
+            [[ -n $value ]] || die "$where: '$key' needs a value." 2
+            CONFIG_ARGS+=("--$key=$value")
+            ;;
+        all|palette|clear|off|upper|bar|percent)
+            case ${value,,} in
+                true|yes|on|1) CONFIG_ARGS+=("--$key") ;;
+                false|no|off|0) ;;
+                *) die "$where: '$key' must be yes or no." 2 ;;
+            esac
+            ;;
+        *) die "$where: unknown setting '$key'." 2 ;;
+    esac
+}
+
+# Read lines like "name = value", empty lines and lines starting with # are skipped
+load_config() {
+    local file=$CONFIG_FILE line key value n=0
+    local double='^"(.*)"$' single="^'(.*)'\$"
+
+    (( USE_CONFIG )) || return 0
+    if [[ ! -e $file ]]; then
+        (( ! CONFIG_EXPLICIT )) || die "config file '$file' does not exist." 2
+        return 0
+    fi
+    [[ -f $file && -r $file ]] || die "cannot read the config file '$file'." 2
+
+    while IFS= read -r line || [[ -n $line ]]; do
+        n=$(( n + 1 ))
+        trim "${line%$'\r'}"
+        line=$REPLY
+        if [[ -z $line || $line == \#* ]]; then
+            continue
+        fi
+        [[ $line == *=* ]] || die "$file:$n: expected 'name = value'." 2
+        trim "${line%%=*}"
+        key=${REPLY,,}
+        trim "${line#*=}"
+        value=$REPLY
+        # Quotes around the value are optional
+        if [[ $value =~ $double || $value =~ $single ]]; then
+            value=${BASH_REMATCH[1]}
+        fi
+        add_config_option "$file:$n" "$key" "$value"
+    done <"$file"
+}
+
+parse_args() {
+    local opt
+    local -a colors
+    while (( $# )); do
+        case $1 in
+            -p|--palette)  SHOW_PALETTE=1 ;;
+            -a|--all)
+                SHOW_ALL=1
+                SHOW_PALETTE=1
+                ;;
+            --disable|--enable)
+                opt=$1
+                (( $# >= 2 )) && [[ $2 != -* ]] || die "option '$opt' requires at least one info line name." 2
+                shift
+                # Take every name up to the next option
+                while (( $# )) && [[ $1 != -* ]]; do
+                    if [[ $opt == --enable ]]; then
+                        each_line_name mark_enabled "$1"
+                    else
+                        each_line_name mark_disabled "$1"
+                    fi
+                    shift
+                done
+                continue
+                ;;
+            --disable=*)
+                [[ -n ${1#*=} ]] || die "option '--disable' requires at least one info line name." 2
+                each_line_name mark_disabled "${1#*=}"
+                ;;
+            --enable=*)
+                [[ -n ${1#*=} ]] || die "option '--enable' requires at least one info line name." 2
+                each_line_name mark_enabled "${1#*=}"
+                ;;
+            --disk)
+                (( $# >= 2 )) || die "option '$1' requires a directory." 2
+                add_disk_path "$2"
+                shift
+                ;;
+            --disk=*)      add_disk_path "${1#*=}" ;;
+            --bar)         SHOW_BAR=1 ;;
+            --percent)     SHOW_PERCENT=1 ;;
+            --plain)       PLAIN=1 ;;
+            -C|--color)
+                opt=$1
+                shift
+                # Take up to three colors: ASCII art, titles and output
+                colors=()
+                while (( $# && ${#colors[@]} < 3 )) && [[ $1 != -* ]]; do
+                    colors+=("$1")
+                    shift
+                done
+                (( ${#colors[@]} )) || die "option '$opt' requires a color." 2
+                set_colors "${colors[@]}"
+                continue
+                ;;
+            --color=*)     set_colors_text "${1#*=}" ;;
+            --ascii)
+                (( $# >= 2 )) && [[ $2 != -* ]] || die "option '$1' requires a name or a file path." 2
+                set_art "$2"
+                shift
+                ;;
+            --ascii=*)
+                [[ -n ${1#*=} ]] || die "option '--ascii' requires a name or a file path." 2
+                set_art "${1#*=}"
+                ;;
+            --off)         NO_ART=1 ;;
+            -l|--layout)
+                (( $# >= 2 )) || die "option '$1' requires a value (side, below or above)." 2
+                set_layout "$2"
+                shift
+                ;;
+            --layout=*)    set_layout "${1#*=}" ;;
+            -c|--clear)    CLEAR_SCREEN=1 ;;
+            --upper)       UPPER_LABELS=1 ;;
+            --separator)
+                (( $# >= 2 )) || die "option '$1' requires a text." 2
+                set_separator "$2"
+                shift
+                ;;
+            --separator=*) set_separator "${1#*=}" ;;
+            --config)      shift ;;
+            --config=*|--no-config) ;;
+            --doctor)      run_doctor; exit 0 ;;
+            -u|--update)   update_self ;;
+            -v|--version)  printf 'tfetch %s\n' "$VERSION"; exit 0 ;;
+            --author)
+                printf 'Author: Haitham Aouati\n'
+                printf 'GitHub: %sgithub.com/haithamaouati%s\n' "$UNDERLINE" "$RESET"
+                exit 0
+                ;;
+            -h|--help)     usage; exit 0 ;;
+            *)
+                printf 'tfetch: unknown option: %s\n' "$1" >&2
+                printf "Try 'tfetch --help' for more information.\n" >&2
+                exit 2
+                ;;
+        esac
+        shift
+    done
+}
+
+# Styles
+
+# Turn a color name, index or SGR sequence into an SGR sequence in REPLY
+# Fail when the color is invalid
+color_to_seq() {
+    local value=${1,,}
+    if [[ -n $value && -n ${COLOR_NAMES[$value]:-} ]]; then
+        REPLY=${COLOR_NAMES[$value]}
+    elif [[ $value =~ ^[0-9]{1,3}$ ]] && (( 10#$value <= 255 )); then
+        printf -v REPLY '38;5;%d' "$((10#$value))"
+    elif [[ $value =~ ^[0-9]+(;[0-9]+)+$ ]]; then
+        REPLY=$value
+    else
+        return 1
+    fi
+}
+
+# Print the message for an invalid color, $1 says where the color is used
+invalid_color() {
+    die "invalid $1 color '$2' (use a name like red, 0-255 or an SGR sequence like 1;31)." 2
+}
+
+# Build the styles of the titles, the output and the ASCII art from the validated colors
+# Titles and ASCII art are bold, the output is not
+build_styles() {
+    local i color
+    HEADING=$BOLD
+    VALUE_STYLE=""
+    BANNER_STYLES=()
+
+    if [[ -n $HEADING_COLOR ]]; then
+        color_to_seq "$HEADING_COLOR" || invalid_color "title" "$HEADING_COLOR"
+        if (( USE_COLOR )); then
+            HEADING+=$'\e'"[${REPLY}m"
+        fi
+    fi
+
+    if [[ -n $VALUE_COLOR ]]; then
+        color_to_seq "$VALUE_COLOR" || invalid_color "output" "$VALUE_COLOR"
+        if (( USE_COLOR )); then
+            VALUE_STYLE=$'\e'"[${REPLY}m"
+        fi
+    fi
+
+    (( ${#BANNER_COLORS[@]} <= 9 )) || die "at most nine ASCII art colors are supported." 2
+    for (( i = 0; i < ${#BANNER_COLORS[@]}; i++ )); do
+        color=${BANNER_COLORS[i]}
+        # An empty color keeps the base color for its marker
+        [[ -n $color ]] || continue
+        color_to_seq "$color" || invalid_color "ASCII art" "$color"
+        if (( USE_COLOR )); then
+            BANNER_STYLES[i + 1]=$BOLD$'\e'"[${REPLY}m"
+        fi
+    done
+    BANNER_STYLE=${BANNER_STYLES[1]:-}
+}
+
+# Banner
+
+# Put the width of a line in characters in REPLY, bytes and color markers do not count
+line_width() {
+    local LC_ALL=C
+    local bare=${1//\{[1-9]\}/}
+    bare=${bare//[$'\x80'-$'\xBF']/}
+    REPLY=${#bare}
+}
+
+# Succeed when the named banner array follows the rules
+banner_is_valid() {
+    local -n lines=$1
+    local line first
+    (( ${#lines[@]} == 7 )) || return 1
+    line_width "${lines[0]}"
+    first=$REPLY
+    (( first > 0 )) || return 1
+    for line in "${lines[@]}"; do
+        line_width "$line"
+        [[ $REPLY == "$first" ]] || return 1
+    done
+}
+
+# Read a custom banner from a file into CUSTOM_ART
+# Plain text only, color codes are removed and short lines are padded
+load_ascii_file() {
+    local file=$1 line i max=0 pad
+    local sgr=$'\e\\[[0-9;]*m'
+    local -a widths=()
+
+    [[ -f $file && -r $file ]] \
+        || die "'$file' is not a built-in ASCII art or a readable file (built-in: $(list_banners))."
+
+    CUSTOM_ART=()
+    while IFS= read -r line || [[ -n $line ]]; do
+        (( ${#CUSTOM_ART[@]} < 200 )) || die "ASCII art file '$file' has more than 200 lines."
+        line=${line%$'\r'}
+        line=${line//$'\t'/    }
+        while [[ $line =~ $sgr ]]; do
+            line=${line//"${BASH_REMATCH[0]}"/}
+        done
+        line=${line//[[:cntrl:]]/}
+        CUSTOM_ART+=("$line")
+    done <"$file"
+
+    # Drop blank lines at the end
+    while (( ${#CUSTOM_ART[@]} )) && [[ -z ${CUSTOM_ART[-1]//[[:space:]]/} ]]; do
+        unset 'CUSTOM_ART[-1]'
+    done
+    (( ${#CUSTOM_ART[@]} )) || die "ASCII art file '$file' is empty."
+
+    # Pad every line to the width of the widest one plus a two space gap
+    for (( i = 0; i < ${#CUSTOM_ART[@]}; i++ )); do
+        line_width "${CUSTOM_ART[i]}"
+        widths[i]=$REPLY
+        if (( widths[i] > max )); then
+            max=${widths[i]}
+        fi
+    done
+    max=$(( max + 2 ))
+    for (( i = 0; i < ${#CUSTOM_ART[@]}; i++ )); do
+        printf -v pad '%*s' $(( max - widths[i] )) ''
+        CUSTOM_ART[i]+=$pad
+    done
+}
+
+# Replace the {1} to {9} color markers of a banner line, the result is in REPLY
+# A color that was not given falls back to the base color
+render_banner_line() {
+    local line=$1 n style
+    if [[ $line == *'{'* ]]; then
+        for n in 1 2 3 4 5 6 7 8 9; do
+            style=${BANNER_STYLES[n]:-$BANNER_STYLE}
+            line=${line//"{$n}"/$RESET$style}
+        done
+    fi
+    REPLY=$line
+}
+
+# Load the banner and choose how it is shown
+# The result is in MODE (side, above, below or off), ART_LINES, ART_OUT and ART_WIDTH
+prepare_banner() {
+    local banner_var line
+    MODE="side"
+    ART_WIDTH=0
+    ART_LINES=()
+    ART_OUT=()
+
+    if (( NO_ART || PLAIN )); then
+        MODE="off"
+        return 0
+    fi
+
+    banner_var="ART_${BANNER^^}"
+    if [[ -n $ASCII_FILE ]]; then
+        load_ascii_file "$ASCII_FILE"
+        banner_var="CUSTOM_ART"
+    fi
+    local -n banner_art=$banner_var
+    ART_LINES=("${banner_art[@]}")
+
+    if banner_is_valid "$banner_var"; then
+        line_width "${ART_LINES[0]}"
+        ART_WIDTH=$REPLY
+    else
+        # A banner that breaks the rules goes above the info
+        MODE="below"
+    fi
+    if [[ $LAYOUT == below || $LAYOUT == above ]]; then
+        MODE=$LAYOUT
+    fi
+    if [[ $MODE != side ]]; then
+        ART_WIDTH=0
+    fi
+
+    for line in "${ART_LINES[@]}"; do
+        render_banner_line "$line"
+        ART_OUT+=("$REPLY")
+    done
+}
+
+# Readers
+# Each one puts a single value in REPLY and an empty REPLY means the row is skipped
+# They run on the left side of || so a failing command can never stop tfetch
+
+# Read an Android system property into REPLY, it is empty without getprop
+prop() {
+    REPLY=""
+    command -v getprop >/dev/null 2>&1 || return 0
+    REPLY=$(getprop "$1" 2>/dev/null || true)
+}
+
+# Read the kernel name, release, machine and OS name with a single uname call
+read_uname() {
+    local out
+    [[ -z $UNAME_S ]] || return 0
+    out=$(uname -srmo 2>/dev/null || uname -srm 2>/dev/null || true)
+    read -r UNAME_S UNAME_R UNAME_M UNAME_O <<<"$out" || true
+    UNAME_S=${UNAME_S:-unknown}
+    UNAME_R=${UNAME_R:-unknown}
+    UNAME_M=${UNAME_M:-unknown}
+    UNAME_O=${UNAME_O:-unknown}
+}
+
+get_title() {
+    local user_name=${USER:-} host_name=${HOSTNAME:-}
+    if [[ -z $user_name ]]; then
+        user_name=$(id -un 2>/dev/null || true)
+    fi
+    if [[ -z $host_name ]]; then
+        host_name=$(uname -n 2>/dev/null || true)
+    fi
+    REPLY="${user_name:-unknown}@${host_name:-localhost}"
+}
+
+# Print the OS name, with the Android version after it when -a is used
+get_os() {
+    local version
+    read_uname
+    REPLY=$UNAME_O
+    if (( SHOW_ALL )) && [[ ${UNAME_O,,} == android ]]; then
+        prop ro.build.version.release
+        version=$REPLY
+        REPLY=$UNAME_O${version:+ $version}
+    fi
+}
+
+get_host() {
+    read_uname
+    REPLY=$UNAME_M
+}
+
+# Print the brand and model of an Android device, nothing on other systems
+get_device() {
+    local brand model
+    prop ro.product.brand
+    brand=$REPLY
+    prop ro.product.model
+    model=$REPLY
+    if [[ -n $model && -n $brand && ${model,,} != "${brand,,}"* ]]; then
+        model="${brand^} $model"
+    fi
+    REPLY=$model
+}
+
+# Print the kernel version, with the kernel name before it when -a is used
+get_kernel() {
+    read_uname
+    if [[ $UNAME_R =~ ^[0-9]+(\.[0-9]+)* ]]; then
+        REPLY=${BASH_REMATCH[0]}
+        if (( SHOW_ALL )); then
+            REPLY="$UNAME_S $REPLY"
+        fi
+    else
+        REPLY="unknown"
+    fi
+}
+
+# Put the seconds since boot in REPLY, empty when no source works
+get_uptime_secs() {
+    local secs rest stat
+    local -a f
+    REPLY=""
+
+    # Preferred source
+    if { read -r secs rest </proc/uptime; } 2>/dev/null && [[ $secs =~ ^[0-9]+ ]]; then
+        REPLY=${secs%%.*}
+        return 0
+    fi
+
+    # Android may block /proc/uptime, so use the start time of this shell
+    # The start time is counted in ticks of 1/100 second on Linux and Android
+    if { read -r stat <"/proc/$$/stat"; } 2>/dev/null; then
+        stat=${stat##*) }
+        read -ra f <<<"$stat"
+        if [[ ${f[19]:-} =~ ^[0-9]+$ ]]; then
+            REPLY=$(( f[19] / 100 + SECONDS ))
+        fi
+    fi
+}
+
+# Show only the two largest units to keep the line short
+get_uptime() {
+    local secs d h m
+    get_uptime_secs
+    secs=$REPLY
+    if [[ -z $secs ]]; then
+        REPLY="unknown"
+        return 0
+    fi
+
+    d=$(( secs / 86400 ))
+    h=$(( secs % 86400 / 3600 ))
+    m=$(( secs % 3600 / 60 ))
+    if (( d > 0 )); then
+        printf -v REPLY '%dd %dh' "$d" "$h"
+    elif (( h > 0 )); then
+        printf -v REPLY '%dh %dm' "$h" "$m"
+    else
+        printf -v REPLY '%dm' "$m"
+    fi
+}
+
+# Count the installed packages
+# dpkg keeps one .list file per installed package, so counting them needs no process
+get_pkgs() {
+    local out entry n=""
+    local -a entries
+    entries=("${PREFIX:-}"/var/lib/dpkg/info/*.list)
+    if [[ -e ${entries[0]} ]]; then
+        n=${#entries[@]}
+    elif command -v dpkg-query >/dev/null 2>&1; then
+        # shellcheck disable=SC2016
+        out=$(dpkg-query -W -f='${db:Status-Abbrev}\n' 2>/dev/null || true)
+        mapfile -t entries <<<"$out"
+        n=0
+        for entry in "${entries[@]}"; do
+            if [[ $entry == ii* ]]; then
+                n=$(( n + 1 ))
+            fi
+        done
+    elif command -v pacman >/dev/null 2>&1; then
+        out=$(pacman -Qq 2>/dev/null || true)
+        mapfile -t entries <<<"$out"
+        n=${#entries[@]}
+    fi
+    REPLY=${n:-?}
+}
+
+# Put a size given in KiB in REPLY as MiB, or as GiB from 1 GiB up
+format_kib() {
+    local kib=$1 tenths
+    if (( kib >= 1048576 )); then
+        tenths=$(( kib * 10 / 1048576 ))
+        printf -v REPLY '%d.%d GiB' $(( tenths / 10 )) $(( tenths % 10 ))
+    else
+        printf -v REPLY '%d MiB' $(( kib / 1024 ))
+    fi
+}
+
+# Put "used / total" in REPLY, followed by the percentage and the bar when asked for
+format_usage() {
+    local used=$1 total=$2 text pct filled i bar=""
+    format_kib "$used"
+    text=$REPLY
+    format_kib "$total"
+    text+=" / $REPLY"
+
+    if (( total > 0 )); then
+        pct=$(( used * 100 / total ))
+        if (( pct > 100 )); then
+            pct=100
+        fi
+        if (( SHOW_PERCENT )); then
+            text+=" (${pct}%)"
+        fi
+        if (( SHOW_BAR )); then
+            filled=$(( (pct * BAR_WIDTH + 50) / 100 ))
+            for (( i = 0; i < BAR_WIDTH; i++ )); do
+                if (( i < filled )); then
+                    bar+=$BAR_FULL
+                else
+                    bar+=$BAR_EMPTY
+                fi
+            done
+            text+=" $bar"
+        fi
+    fi
+    REPLY=$text
+}
+
+# Read used and total memory straight from /proc/meminfo
+get_memory() {
+    local key val rest total="" avail="" memfree=""
+    {
+        while read -r key val rest; do
+            case $key in
+                MemTotal:)     total=$val ;;
+                MemAvailable:) avail=$val ;;
+                MemFree:)      memfree=$val ;;
+            esac
+        done </proc/meminfo
+    } 2>/dev/null || true
+    # Old kernels have no MemAvailable
+    avail=${avail:-$memfree}
+
+    if [[ $total =~ ^[0-9]+$ && $avail =~ ^[0-9]+$ ]]; then
+        format_usage $(( total - avail )) "$total"
+    else
+        REPLY="? / ?"
+    fi
+}
+
+# Print the name of the login shell, with its version after it when -a is used
+get_shell() {
+    local sh=${SHELL:-} out=""
+    if [[ -z $sh ]]; then
+        REPLY="unknown"
+        return 0
+    fi
+    REPLY=${sh##*/}
+    (( SHOW_ALL )) || return 0
+
+    if [[ $REPLY == bash && -n ${BASH_VERSION:-} ]]; then
+        # tfetch runs in bash, so its own version answers for bash without a new process
+        REPLY+=" ${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}.${BASH_VERSINFO[2]}"
+    elif [[ -x $sh ]]; then
+        out=$("$sh" --version 2>/dev/null </dev/null || true)
+        out=${out%%$'\n'*}
+        if [[ $out =~ [0-9]+(\.[0-9]+)+ ]]; then
+            REPLY+=" ${BASH_REMATCH[0]}"
+        fi
+    fi
+}
+
+# Put the CPU name from /proc/cpuinfo in REPLY, empty when it cannot be read
+read_cpuinfo_model() {
+    local key val
+    {
+        while IFS=: read -r key val; do
+            case $key in
+                Hardware*|"model name"*)
+                    trim "$val"
+                    if [[ -n $REPLY ]]; then
+                        return 0
+                    fi
+                    ;;
+            esac
+        done </proc/cpuinfo
+    } 2>/dev/null || true
+    REPLY=""
+}
+
+# Put the number of CPU cores in REPLY, empty when unknown
+count_cores() {
+    local -a cpus=(/sys/devices/system/cpu/cpu[0-9]*)
+    if [[ -e ${cpus[0]} ]]; then
+        REPLY=${#cpus[@]}
+    else
+        REPLY=$(nproc 2>/dev/null || true)
+    fi
+}
+
+# Print the CPU model and core count, Android properties first
+get_cpu() {
+    local model maker
+    prop ro.soc.model
+    model=$REPLY
+    if [[ -n $model ]]; then
+        prop ro.soc.manufacturer
+        maker=$REPLY
+        if [[ -n $maker && $model != "$maker"* ]]; then
+            model="$maker $model"
+        fi
+    fi
+    if [[ -z $model ]]; then
+        read_cpuinfo_model
+        model=$REPLY
+    fi
+    if [[ -z $model ]]; then
+        prop ro.board.platform
+        model=$REPLY
+    fi
+    if [[ -z $model ]]; then
+        read_uname
+        model=$UNAME_M
+    fi
+
+    count_cores
+    if [[ $REPLY =~ ^[1-9][0-9]*$ ]]; then
+        REPLY="$model ($REPLY cores)"
+    else
+        REPLY=$model
+    fi
+}
+
+# Print the GPU family, Android does not expose the exact model without root
+get_gpu() {
+    local gpu
+    prop ro.hardware.egl
+    gpu=$REPLY
+    if [[ -z $gpu ]]; then
+        prop ro.hardware.vulkan
+        gpu=$REPLY
+    fi
+    REPLY=${gpu:+${gpu^}}
+    REPLY=${REPLY:-unknown}
+}
+
+# Print used and total disk space of a directory, the home directory by default
+# A directory given by --disk is named in front of its figures
+get_disk() {
+    local target=${1:-${HOME:-/}} tag="" out total="" used=""
+    if [[ $# -gt 0 ]]; then
+        tag=${1%/}
+        tag=${tag##*/}
+        tag=${tag:-/}
+    elif [[ ! -d $target ]]; then
+        target=/
+    fi
+
+    # The second line of df holds the filesystem, the total, the used and the free space
+    out=$(df -Pk -- "$target" 2>/dev/null || true)
+    out=${out#*$'\n'}
+    read -r _ total used _ <<<"$out" || true
+
+    if [[ $total =~ ^[0-9]+$ && $used =~ ^[0-9]+$ ]]; then
+        format_usage "$used" "$total"
+    else
+        REPLY="? / ?"
+    fi
+    if [[ -n $tag ]]; then
+        REPLY="$tag: $REPLY"
+    fi
+}
+
+# Print the battery level and state, empty when Android hides /sys/class/power_supply
+get_battery() {
+    local dir type level status
+    REPLY=""
+    for dir in /sys/class/power_supply/*/; do
+        { read -r type <"${dir}type"; } 2>/dev/null || continue
+        [[ $type == Battery ]] || continue
+        { read -r level <"${dir}capacity"; } 2>/dev/null || continue
+        [[ $level =~ ^[0-9]+$ ]] || continue
+        status=""
+        { read -r status <"${dir}status"; } 2>/dev/null || true
+        REPLY="${level}%"
+        if [[ -n $status ]]; then
+            REPLY+=" ($status)"
+        fi
+        return 0
+    done
+}
+
+# Short date, for example Sat, Nov 14, 2026
+get_date() {
+    printf -v REPLY '%(%a, %b %d, %Y)T' -1
+}
+
+get_time() {
+    printf -v REPLY '%(%H:%M:%S)T' -1
+}
+
+# Doctor, explains what this device lets tfetch read
+
+# Print one result: ok, warn or fail, the info line and the detail
+doctor_line() {
+    local status=$1 color=""
+    if (( USE_COLOR )); then
+        case $status in
+            ok)   color=$'\e[32m' ;;
+            warn) color=$'\e[33m' ;;
+            fail) color=$'\e[31m' ;;
+        esac
+    fi
+    printf '%s%-5s%s %-8s %s\n' "$color" "$status" "$RESET" "$2" "$3"
+}
+
+doctor_os() {
+    local name
+    if command -v getprop >/dev/null 2>&1; then
+        doctor_line ok os "uname, Android version from getprop"
+    else
+        name=$(uname -o 2>/dev/null || true)
+        doctor_line warn os "uname only, getprop was not found${name:+ (OS: $name)}"
+    fi
+}
+
+doctor_uptime() {
+    local secs rest
+    if { read -r secs rest </proc/uptime; } 2>/dev/null; then
+        doctor_line ok uptime "/proc/uptime"
+    elif { read -r rest <"/proc/$$/stat"; } 2>/dev/null; then
+        doctor_line warn uptime "/proc/uptime is blocked, using the start time of the shell"
+    else
+        doctor_line fail uptime "neither /proc/uptime nor /proc/<pid>/stat can be read"
+    fi
+}
+
+doctor_pkgs() {
+    local -a entries=("${PREFIX:-}"/var/lib/dpkg/info/*.list)
+    if [[ -e ${entries[0]} ]]; then
+        doctor_line ok pkgs "dpkg file lists in ${PREFIX:-}/var/lib/dpkg/info"
+    elif command -v dpkg-query >/dev/null 2>&1; then
+        doctor_line ok pkgs "dpkg-query"
+    elif command -v pacman >/dev/null 2>&1; then
+        doctor_line ok pkgs "pacman"
+    else
+        doctor_line warn pkgs "no supported package manager, the count shows ?"
+    fi
+}
+
+doctor_cpu() {
+    prop ro.soc.model
+    if [[ -n $REPLY ]]; then
+        doctor_line ok cpu "getprop ro.soc.model"
+        return 0
+    fi
+    read_cpuinfo_model
+    if [[ -n $REPLY ]]; then
+        doctor_line ok cpu "/proc/cpuinfo"
+        return 0
+    fi
+    prop ro.board.platform
+    if [[ -n $REPLY ]]; then
+        doctor_line warn cpu "only the board name, from getprop ro.board.platform"
+        return 0
+    fi
+    doctor_line warn cpu "no model found, the machine type is shown"
+}
+
+doctor_gpu() {
+    prop ro.hardware.egl
+    if [[ -z $REPLY ]]; then
+        prop ro.hardware.vulkan
+    fi
+    if [[ -n $REPLY ]]; then
+        doctor_line ok gpu "getprop ro.hardware.egl or ro.hardware.vulkan"
+    else
+        doctor_line warn gpu "no GPU property found, unknown is shown"
+    fi
+}
+
+doctor_device() {
+    prop ro.product.model
+    if [[ -n $REPLY ]]; then
+        doctor_line ok device "getprop ro.product.brand and ro.product.model"
+    else
+        doctor_line warn device "no ro.product.model, the line is skipped"
+    fi
+}
+
+doctor_memory() {
+    local key rest
+    if { read -r key rest </proc/meminfo; } 2>/dev/null; then
+        doctor_line ok memory "/proc/meminfo"
+    else
+        doctor_line fail memory "/proc/meminfo cannot be read, ? / ? is shown"
+    fi
+}
+
+doctor_disk() {
+    local out
+    out=$(df -Pk -- "${HOME:-/}" 2>/dev/null || true)
+    if [[ -n $out ]]; then
+        doctor_line ok disk "df on ${HOME:-/}"
+    else
+        doctor_line fail disk "df gave no result, ? / ? is shown"
+    fi
+}
+
+doctor_battery() {
+    get_battery
+    if [[ -n $REPLY ]]; then
+        doctor_line ok battery "/sys/class/power_supply"
+    else
+        doctor_line warn battery "/sys/class/power_supply is not readable, the line is skipped"
+    fi
+}
+
+run_doctor() {
+    printf '\nWhat this device lets tfetch read:\n\n'
+    doctor_os
+    doctor_device
+    doctor_uptime
+    doctor_pkgs
+    doctor_cpu
+    doctor_gpu
+    doctor_memory
+    doctor_disk
+    doctor_battery
+    printf '\n'
+}
+
+# Updater
 
 # Download the latest script, check it, and replace this file
 update_self() {
@@ -229,457 +1235,117 @@ update_self() {
     exit 0
 }
 
-# Accept only the three layouts
-set_layout() {
-    case ${1,,} in
-        side|below|above) LAYOUT=${1,,} ;;
-        *) die "unknown layout '$1' (use side, below or above)." 2 ;;
+# Rows
+
+# Say whether an info line is on when --enable is not used, the others need -a
+is_default_line() {
+    case $1 in
+        title|os|host|kernel|uptime|pkgs|shell|memory) return 0 ;;
+        *) (( SHOW_ALL )) ;;
     esac
-}
-
-# Take the label color and an optional ASCII art color, separated by a comma
-set_colors() {
-    HEADING_COLOR=${1%%,*}
-    if [[ $1 == *,* ]]; then
-        BANNER_COLOR=${1#*,}
-    fi
-}
-
-# Add info line names to the DISABLED or ENABLED set, names can be separated by commas
-add_lines() {
-    local -n set=$1
-    local item name
-    local -a items
-    IFS=, read -ra items <<<"$2"
-    for item in "${items[@]}"; do
-        name=${item,,}
-        [[ -n $name ]] || continue
-        if [[ " ${INFO_LINES[*]} " == *" $name "* ]]; then
-            set[$name]=1
-        else
-            die "unknown info line '$item' (available: $(list_info_lines))." 2
-        fi
-    done
 }
 
 # Succeed when an info line is not hidden and, with --enable, is in the chosen set
 row_wanted() {
     [[ -z ${DISABLED[$1]:-} ]] || return 1
-    (( ! ENABLE_MODE )) || [[ -n ${ENABLED[$1]:-} ]]
-}
-
-parse_args() {
-    local opt
-    while (( $# )); do
-        case $1 in
-            -d|--date|--datetime) SHOW_DATE=1 ;;
-            -t|--time)     SHOW_TIME=1 ;;
-            -p|--palette)  SHOW_PALETTE=1 ;;
-            -a|--all)
-                SHOW_ALL=1
-                SHOW_DATE=1
-                SHOW_TIME=1
-                SHOW_PALETTE=1
-                ;;
-            --disable|--enable)
-                (( $# >= 2 )) && [[ $2 != -* ]] || die "option '$1' requires at least one info line name." 2
-                opt=$1
-                [[ $opt == --enable ]] && ENABLE_MODE=1
-                shift
-                # Take every name up to the next option
-                while (( $# )) && [[ $1 != -* ]]; do
-                    if [[ $opt == --enable ]]; then
-                        add_lines ENABLED "$1"
-                    else
-                        add_lines DISABLED "$1"
-                    fi
-                    shift
-                done
-                continue
-                ;;
-            --disable=*)
-                [[ -n ${1#*=} ]] || die "option '--disable' requires at least one info line name." 2
-                add_lines DISABLED "${1#*=}"
-                ;;
-            --enable=*)
-                [[ -n ${1#*=} ]] || die "option '--enable' requires at least one info line name." 2
-                ENABLE_MODE=1
-                add_lines ENABLED "${1#*=}"
-                ;;
-            -C|--color)
-                (( $# >= 2 )) || die "option '$1' requires a color." 2
-                set_colors "$2"
-                shift
-                # An optional second color is for the ASCII art and starts with a digit
-                if (( $# >= 2 )) && [[ $2 =~ ^[0-9] ]]; then
-                    BANNER_COLOR=$2
-                    shift
-                fi
-                ;;
-            --color=*)     set_colors "${1#*=}" ;;
-            --ascii)
-                (( $# >= 2 )) && [[ $2 != -* ]] || die "option '$1' requires a name or a file path." 2
-                set_art "$2"
-                shift
-                ;;
-            --ascii=*)
-                [[ -n ${1#*=} ]] || die "option '--ascii' requires a name or a file path." 2
-                set_art "${1#*=}"
-                ;;
-            --off)         NO_ART=1 ;;
-            -l|--layout)
-                (( $# >= 2 )) || die "option '$1' requires a value (side, below or above)." 2
-                set_layout "$2"
-                shift
-                ;;
-            --layout=*)    set_layout "${1#*=}" ;;
-            -c|--clear)    CLEAR_SCREEN=1 ;;
-            -u|--update)   update_self ;;
-            -v|--version)  printf 'tfetch %s\n' "$VERSION"; exit 0 ;;
-            --author)
-                printf 'Author: Haitham Aouati\n'
-                printf 'GitHub: %sgithub.com/haithamaouati%s\n' "$UNDERLINE" "$RESET"
-                exit 0
-                ;;
-            -h|--help)     usage; exit 0 ;;
-            *)
-                printf 'tfetch: unknown option: %s\n' "$1" >&2
-                printf "Try 'tfetch --help' for more information.\n" >&2
-                exit 2
-                ;;
-        esac
-        shift
-    done
-}
-
-# Turn a color value into an SGR sequence, fail when it is invalid
-color_to_seq() {
-    local value=$1
-    if [[ $value =~ ^[0-9]{1,3}$ ]] && (( 10#$value <= 255 )); then
-        printf '38;5;%d' "$((10#$value))"
-    elif [[ $value =~ ^[0-9]+(;[0-9]+)+$ ]]; then
-        printf '%s' "$value"
+    if (( ENABLE_MODE )); then
+        [[ -n ${ENABLED[$1]:-} ]]
     else
-        return 1
+        is_default_line "$1"
     fi
 }
 
-# Build the label style and the bold ASCII art style from the validated colors
-build_styles() {
-    local label_seq="" art_seq=""
-    HEADING=$BOLD
-    BANNER_STYLE=""
-
-    if [[ -n $HEADING_COLOR ]]; then
-        label_seq=$(color_to_seq "$HEADING_COLOR") \
-            || die "invalid color '$HEADING_COLOR' (use 0-255 or an SGR sequence like 1;31)." 2
-    fi
-    if [[ -n $BANNER_COLOR ]]; then
-        art_seq=$(color_to_seq "$BANNER_COLOR") \
-            || die "invalid ASCII art color '$BANNER_COLOR' (use 0-255 or an SGR sequence like 1;31)." 2
-    fi
-
-    (( USE_COLOR )) || return 0
-
-    if [[ -n $label_seq ]]; then
-        HEADING+=$'\e'"[${label_seq}m"
-    fi
-    if [[ -n $art_seq ]]; then
-        BANNER_STYLE=$BOLD$'\e'"[${art_seq}m"
-    fi
-}
-
-# Print the width of a line in characters, not bytes
-line_width() {
-    local LC_ALL=C
-    local bare=${1//[$'\x80'-$'\xBF']/}
-    printf '%d' "${#bare}"
-}
-
-# Succeed when the named banner array follows the rules
-banner_is_valid() {
-    local -n lines=$1
-    local line first
-    (( ${#lines[@]} == 7 )) || return 1
-    first=$(line_width "${lines[0]}")
-    (( first > 0 )) || return 1
-    for line in "${lines[@]}"; do
-        [[ $(line_width "$line") == "$first" ]] || return 1
-    done
-}
-
-# Read a custom banner from a file into CUSTOM_ART
-# Plain text only, color codes are removed and short lines are padded
-load_ascii_file() {
-    local file=$1 line i max=0 pad
-    local sgr=$'\e\\[[0-9;]*m'
-    local -a widths=()
-
-    [[ -f $file && -r $file ]] \
-        || die "'$file' is not a built-in ASCII art or a readable file (built-in: $(list_banners))."
-
-    CUSTOM_ART=()
-    while IFS= read -r line || [[ -n $line ]]; do
-        (( ${#CUSTOM_ART[@]} < 200 )) || die "ASCII art file '$file' has more than 200 lines."
-        line=${line%$'\r'}
-        line=${line//$'\t'/    }
-        while [[ $line =~ $sgr ]]; do
-            line=${line//"${BASH_REMATCH[0]}"/}
-        done
-        line=${line//[[:cntrl:]]/}
-        CUSTOM_ART+=("$line")
-    done <"$file"
-
-    # Drop blank lines at the end
-    while (( ${#CUSTOM_ART[@]} )) && [[ -z ${CUSTOM_ART[-1]//[[:space:]]/} ]]; do
-        unset 'CUSTOM_ART[-1]'
-    done
-    (( ${#CUSTOM_ART[@]} )) || die "ASCII art file '$file' is empty."
-
-    # Pad every line to the width of the widest one plus a two space gap
-    for (( i = 0; i < ${#CUSTOM_ART[@]}; i++ )); do
-        widths[i]=$(line_width "${CUSTOM_ART[i]}")
-        if (( widths[i] > max )); then
-            max=${widths[i]}
-        fi
-    done
-    max=$(( max + 2 ))
-    for (( i = 0; i < ${#CUSTOM_ART[@]}; i++ )); do
-        printf -v pad '%*s' $(( max - widths[i] )) ''
-        CUSTOM_ART[i]+=$pad
-    done
-}
-
-# Each getter prints one value and always succeeds
-get_uname() {
-    uname "$1" 2>/dev/null || printf 'unknown'
-}
-
-# Print the OS name, with the Android version after it when -a is used
-get_os() {
-    local name ver=""
-    name=$(get_uname -o)
-    if (( SHOW_ALL )) && [[ ${name,,} == android ]] && command -v getprop >/dev/null 2>&1; then
-        ver=$(getprop ro.build.version.release 2>/dev/null || true)
-        if [[ -n $ver ]]; then
-            name+=" $ver"
-        fi
-    fi
-    printf '%s' "$name"
-}
-
-# Print the kernel version, with the kernel name before it when -a is used
-get_kernel() {
-    local raw name=""
-    raw=$(uname -r 2>/dev/null || true)
-    if [[ $raw =~ ^[0-9]+(\.[0-9]+)* ]]; then
-        raw=${BASH_REMATCH[0]}
-    else
-        printf 'unknown'
-        return 0
-    fi
-    if (( SHOW_ALL )); then
-        name=$(uname -s 2>/dev/null || true)
-        if [[ -n $name ]]; then
-            raw="$name $raw"
-        fi
-    fi
-    printf '%s' "$raw"
-}
-
-# Print seconds since boot, or nothing when no source works
-get_uptime_secs() {
-    local secs rest stat tick
-    local -a f
-
-    # Preferred source
-    if { read -r secs rest </proc/uptime; } 2>/dev/null && [[ $secs =~ ^[0-9]+ ]]; then
-        printf '%s' "${secs%%.*}"
-        return 0
-    fi
-
-    # Android may block /proc/uptime, so use the start time of this shell
-    if { read -r stat <"/proc/$$/stat"; } 2>/dev/null; then
-        stat=${stat##*) }
-        read -ra f <<<"$stat"
-        tick=$(getconf CLK_TCK 2>/dev/null || true)
-        [[ $tick =~ ^[1-9][0-9]*$ ]] || tick=100
-        if [[ ${f[19]:-} =~ ^[0-9]+$ ]]; then
-            printf '%s' $(( f[19] / tick + SECONDS ))
-        fi
-    fi
-    return 0
-}
-
-# Show only the two largest units to keep the line short
-get_uptime() {
-    local secs d h m
-    secs=$(get_uptime_secs)
-    if [[ -z $secs ]]; then
-        printf 'unknown'
-        return 0
-    fi
-
-    d=$(( secs / 86400 ))
-    h=$(( secs % 86400 / 3600 ))
-    m=$(( secs % 3600 / 60 ))
-    if (( d > 0 )); then
-        printf '%dd %dh' "$d" "$h"
-    elif (( h > 0 )); then
-        printf '%dh %dm' "$h" "$m"
-    else
-        printf '%dm' "$m"
-    fi
-}
-
-get_pkgs() {
-    local n=""
-    if command -v dpkg-query >/dev/null 2>&1; then
-        # shellcheck disable=SC2016
-        n=$(dpkg-query -W -f='${db:Status-Abbrev}\n' 2>/dev/null \
-            | awk '/^ii/ { c++ } END { print c + 0 }') || n=""
-    elif command -v pacman >/dev/null 2>&1; then
-        n=$(pacman -Qq 2>/dev/null | awk 'END { print NR }') || n=""
-    fi
-    printf '%s' "${n:-?}"
-}
-
-# Print a size given in KiB as MiB, or as GiB from 1 GiB up
-format_kib() {
-    local kib=$1 tenths
-    if (( kib >= 1048576 )); then
-        tenths=$(( kib * 10 / 1048576 ))
-        printf '%d.%d GiB' $(( tenths / 10 )) $(( tenths % 10 ))
-    else
-        printf '%d MiB' $(( kib / 1024 ))
-    fi
-}
-
-# Read used and total memory straight from /proc/meminfo
-get_memory() {
-    local key val rest total="" avail="" memfree=""
-    if [[ -r /proc/meminfo ]]; then
-        while read -r key val rest; do
-            case $key in
-                MemTotal:)     total=$val ;;
-                MemAvailable:) avail=$val ;;
-                MemFree:)      memfree=$val ;;
-            esac
-        done </proc/meminfo
-    fi
-    # Old kernels have no MemAvailable
-    avail=${avail:-$memfree}
-
-    if [[ $total =~ ^[0-9]+$ && $avail =~ ^[0-9]+$ ]]; then
-        printf '%s / %s' "$(format_kib $(( total - avail )))" "$(format_kib "$total")"
-    else
-        printf '? / ?'
-    fi
-}
-
-# Print the name of the login shell, with its version after it when -a is used
-get_shell() {
-    local sh=${SHELL:-} name out=""
-    if [[ -z $sh ]]; then
-        printf 'unknown'
-        return 0
-    fi
-    name=${sh##*/}
-    if (( SHOW_ALL )) && [[ -x $sh ]]; then
-        out=$("$sh" --version 2>/dev/null </dev/null | head -n 1 || true)
-        if [[ $out =~ [0-9]+(\.[0-9]+)+ ]]; then
-            name+=" ${BASH_REMATCH[0]}"
-        fi
-    fi
-    printf '%s' "$name"
-}
-
-# Print the CPU model and core count, Android properties first
-get_cpu() {
-    local model="" maker="" cores="" key val
-    if command -v getprop >/dev/null 2>&1; then
-        model=$(getprop ro.soc.model 2>/dev/null || true)
-        if [[ -n $model ]]; then
-            maker=$(getprop ro.soc.manufacturer 2>/dev/null || true)
-            if [[ -n $maker && $model != "$maker"* ]]; then
-                model="$maker $model"
-            fi
-        fi
-    fi
-    if [[ -z $model ]]; then
-        {
-            while IFS=: read -r key val; do
-                case $key in
-                    Hardware*|"model name"*)
-                        val=${val#"${val%%[![:space:]]*}"}
-                        if [[ -n $val ]]; then
-                            model=$val
-                            break
-                        fi
-                        ;;
-                esac
-            done </proc/cpuinfo
-        } 2>/dev/null || true
-    fi
-    if [[ -z $model ]] && command -v getprop >/dev/null 2>&1; then
-        model=$(getprop ro.board.platform 2>/dev/null || true)
-    fi
-    model=${model:-$(uname -m 2>/dev/null || true)}
-    model=${model:-unknown}
-
-    cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || true)
-    if [[ $cores =~ ^[1-9][0-9]*$ ]]; then
-        printf '%s (%s cores)' "$model" "$cores"
-    else
-        printf '%s' "$model"
-    fi
-}
-
-# Print the GPU family, Android does not expose the exact model without root
-get_gpu() {
-    local gpu=""
-    if command -v getprop >/dev/null 2>&1; then
-        gpu=$(getprop ro.hardware.egl 2>/dev/null || true)
-        if [[ -z $gpu ]]; then
-            gpu=$(getprop ro.hardware.vulkan 2>/dev/null || true)
-        fi
-    fi
-    if [[ -n $gpu ]]; then
-        printf '%s' "${gpu^}"
-    else
-        printf 'unknown'
-    fi
-}
-
-# Print used and total disk space of the home directory
-get_disk() {
-    local target=${HOME:-/} total="" used="" line
-    [[ -d $target ]] || target=/
-    line=$(df -Pk -- "$target" 2>/dev/null | awk 'NR == 2 { print $2, $3 }' || true)
-    read -r total used <<<"$line" || true
-    if [[ $total =~ ^[0-9]+$ && $used =~ ^[0-9]+$ ]] && (( total > 0 )); then
-        printf '%s / %s' "$(format_kib "$used")" "$(format_kib "$total")"
-    else
-        printf '? / ?'
-    fi
-}
-
-# Short date, for example Sat, Nov 14, 2026
-get_date() {
-    printf '%(%a, %b %d, %Y)T' -1
-}
-
-get_time() {
-    printf '%(%H:%M:%S)T' -1
-}
-
-# Add an info row unless it is hidden, the value is only computed when needed
+# Add an info row, rows with an empty value are skipped and an empty label is the title
 add_row() {
     local label=$1
     shift
-    row_wanted "$label" || return 0
-    LABELS+=("$label")
-    VALUES+=("$("$@")")
+    REPLY=""
+    "$@" || REPLY=""
+    if [[ -n $REPLY ]]; then
+        LABELS+=("$label")
+        VALUES+=("$REPLY")
+    fi
+}
+
+# The home directory first, then every directory given with --disk
+add_disks() {
+    local path
+    add_row disk get_disk
+    for path in "${DISK_PATHS[@]}"; do
+        add_row disk get_disk "$path"
+    done
+}
+
+# Collect the wanted rows, with --enable they come in the order they were named
+collect_rows() {
+    local name
+    local -a order=("${INFO_LINES[@]}")
+    if (( ENABLE_MODE )); then
+        order=("${ENABLE_ORDER[@]}")
+    fi
+    for name in "${order[@]}"; do
+        row_wanted "$name" || continue
+        case $name in
+            title) add_row "" get_title ;;
+            disk)  add_disks ;;
+            *)     add_row "$name" "get_$name" ;;
+        esac
+    done
+}
+
+# Build the final text of every info line in INFO_OUT
+format_rows() {
+    local i label line width=$MIN_LABEL_WIDTH
+    INFO_OUT=()
+
+    # The label column is one space wider than the longest label
+    for label in "${LABELS[@]}"; do
+        if (( ${#label} + 1 > width )); then
+            width=$(( ${#label} + 1 ))
+        fi
+    done
+    width=$(( width + ${#SEPARATOR} ))
+    for (( i = 0; i < ${#LABELS[@]}; i++ )); do
+        if [[ -z ${LABELS[i]} ]]; then
+            INFO_OUT+=("${HEADING}${VALUES[i]}${RESET}")
+            continue
+        fi
+        label=${LABELS[i]}
+        if (( UPPER_LABELS )); then
+            label=${label^^}
+        fi
+        printf -v line '%s%-*s%s%s%s%s' "$HEADING" "$width" "$label$SEPARATOR" "$RESET" \
+            "$VALUE_STYLE" "${VALUES[i]}" "${VALUE_STYLE:+$RESET}"
+        INFO_OUT+=("$line")
+    done
+}
+
+# Output
+
+print_lines() {
+    local line
+    for line in "$@"; do
+        printf '%s\n' "$line"
+    done
+}
+
+print_banner() {
+    local line
+    for line in "${ART_OUT[@]}"; do
+        printf '%s%s%s\n' "$BANNER_STYLE" "$line" "$RESET"
+    done
+}
+
+# Banner beside the info, the shorter side gets blank padding
+print_side() {
+    local pad i total=${#ART_OUT[@]}
+    if (( ${#INFO_OUT[@]} > total )); then
+        total=${#INFO_OUT[@]}
+    fi
+    printf -v pad '%*s' "$ART_WIDTH" ''
+    for (( i = 0; i < total; i++ )); do
+        printf '%s%s%s%s\n' "$BANNER_STYLE" "${ART_OUT[i]:-$pad}" "$RESET" "${INFO_OUT[i]:-}"
+    done
 }
 
 print_palette() {
@@ -693,134 +1359,62 @@ print_palette() {
     done
 }
 
-main() {
-    parse_args "$@"
-    build_styles
-
-    local mode="side"
-    local -a art=() info=()
-    local width=0 pad="" i total line banner_var
-
-    # Load the banner unless art is turned off
-    if (( NO_ART )); then
-        mode="off"
-    else
-        banner_var="ART_${BANNER^^}"
-        if [[ -n $ASCII_FILE ]]; then
-            load_ascii_file "$ASCII_FILE"
-            banner_var="CUSTOM_ART"
-        fi
-        local -n banner_art="$banner_var"
-        art=("${banner_art[@]}")
-        if banner_is_valid "$banner_var"; then
-            width=$(line_width "${art[0]}")
-            printf -v pad '%*s' "$width" ''
-        else
-            # A banner that breaks the rules goes above the info
-            mode="below"
-        fi
-        if [[ $LAYOUT == below ]]; then
-            mode="below"
-        elif [[ $LAYOUT == above ]]; then
-            mode="above"
-        fi
-    fi
-    if [[ $mode != side ]]; then
-        width=0
-    fi
-
-    # Info rows, hidden lines are skipped before any work is done
-    add_row os get_os
-    add_row host get_uname -m
-    add_row kernel get_kernel
-    add_row uptime get_uptime
-    add_row pkgs get_pkgs
-    add_row shell get_shell
-    if (( SHOW_ALL )) || [[ -n ${ENABLED[cpu]:-} ]]; then
-        add_row cpu get_cpu
-    fi
-    if (( SHOW_ALL )) || [[ -n ${ENABLED[gpu]:-} ]]; then
-        add_row gpu get_gpu
-    fi
-    add_row memory get_memory
-    if (( SHOW_ALL )) || [[ -n ${ENABLED[disk]:-} ]]; then
-        add_row disk get_disk
-    fi
-    if (( SHOW_DATE )) || [[ -n ${ENABLED[date]:-} ]]; then
-        add_row date get_date
-    fi
-    if (( SHOW_TIME )) || [[ -n ${ENABLED[time]:-} ]]; then
-        add_row time get_time
-    fi
-
-    # Build the final text of every info line
-    if row_wanted title; then
-        local user_name host_name
-        user_name=${USER:-$(id -un 2>/dev/null || true)}
-        user_name=${user_name:-unknown}
-        host_name=${HOSTNAME:-$(uname -n 2>/dev/null || true)}
-        host_name=${host_name:-localhost}
-        info+=("${HEADING}${user_name}@${host_name}${RESET}")
-    fi
-    for (( i = 0; i < ${#LABELS[@]}; i++ )); do
-        printf -v line '%s%-7s%s%s' "$HEADING" "${LABELS[i]}" "$RESET" "${VALUES[i]}"
-        info+=("$line")
-    done
-
+render() {
     # Clear only after all arguments are validated
     if (( CLEAR_SCREEN )) && [[ -t 1 ]]; then
         printf '\e[H\e[2J\e[3J'
     fi
 
     printf '\n'
-    case $mode in
+    case $MODE in
         off)
-            for (( i = 0; i < ${#info[@]}; i++ )); do
-                printf '%s\n' "${info[i]}"
-            done
+            print_lines "${INFO_OUT[@]}"
             ;;
         below)
             # Banner in full on top, info below it
-            for (( i = 0; i < ${#art[@]}; i++ )); do
-                printf '%s%s%s\n' "$BANNER_STYLE" "${art[i]}" "$RESET"
-            done
-            if (( ${#info[@]} )); then
+            print_banner
+            if (( ${#INFO_OUT[@]} )); then
                 printf '\n'
             fi
-            for (( i = 0; i < ${#info[@]}; i++ )); do
-                printf '%s\n' "${info[i]}"
-            done
+            print_lines "${INFO_OUT[@]}"
             ;;
         above)
             # Info on top, banner in full below it
-            for (( i = 0; i < ${#info[@]}; i++ )); do
-                printf '%s\n' "${info[i]}"
-            done
-            if (( ${#info[@]} )); then
+            print_lines "${INFO_OUT[@]}"
+            if (( ${#INFO_OUT[@]} )); then
                 printf '\n'
             fi
-            for (( i = 0; i < ${#art[@]}; i++ )); do
-                printf '%s%s%s\n' "$BANNER_STYLE" "${art[i]}" "$RESET"
-            done
+            print_banner
             ;;
         side)
-            # Banner beside the info, the shorter side gets blank padding
-            total=${#art[@]}
-            if (( ${#info[@]} > total )); then
-                total=${#info[@]}
-            fi
-            for (( i = 0; i < total; i++ )); do
-                printf '%s%s%s' "$BANNER_STYLE" "${art[i]:-$pad}" "$RESET"
-                printf '%s\n' "${info[i]:-}"
-            done
+            print_side
             ;;
     esac
 
-    if (( SHOW_PALETTE )); then
+    # The palette is made of colors, so it needs a color terminal
+    if (( SHOW_PALETTE && USE_COLOR )); then
         printf '\n'
-        print_palette "$width"
+        print_palette "$ART_WIDTH"
     fi
     printf '\n'
+}
+
+main() {
+    locate_config "$@"
+    load_config
+    parse_args "${CONFIG_ARGS[@]}" "$@"
+    build_styles
+    prepare_banner
+    collect_rows
+
+    # Plain output is only the values, for scripts
+    if (( PLAIN )); then
+        print_lines "${VALUES[@]}"
+        return 0
+    fi
+
+    format_rows
+    render
 }
 
 main "$@"
