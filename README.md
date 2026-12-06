@@ -32,6 +32,7 @@
 - Use your own ASCII art from a file, or show no ASCII art at all
 - Choose which info lines to show or hide, and in which order
 - Optional memory and disk bars and percentages
+- Long values wrap to the terminal width, lined up under the value column
 - Plain output for scripts, a config file, a quote line, and a built-in `--doctor` check
 
 ## Installation
@@ -203,7 +204,7 @@ tfetch --upper --separator ":"
 ```
 `--quote TEXT`
 
-Show a text as the last info line, named `quote` and between curly quotation marks. It is an info line like the others: it takes the output color, follows `--upper` and `--separator`, and can be hidden with `--disable quote`. With `--enable` it is still shown after the named lines, unless you name `quote` to choose its place. `--plain` prints the text without the quotation marks.
+Show a text as the last info line, named `quote` and between curly quotation marks. It is an info line like the others, and a long quote wraps to the terminal width: it takes the output color, follows `--upper` and `--separator`, and can be hidden with `--disable quote`. With `--enable` it is still shown after the named lines, unless you name `quote` to choose its place. `--plain` prints the text without the quotation marks.
 ```
 tfetch --quote "Hello world."
 

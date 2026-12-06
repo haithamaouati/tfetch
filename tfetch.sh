@@ -7,7 +7,7 @@
 
 set -euo pipefail
 
-readonly VERSION="1.9.1"
+readonly VERSION="1.10.0"
 
 # Where -u downloads the latest script from
 # TFETCH_UPDATE_URL can override it, for example for testing
@@ -15,6 +15,7 @@ readonly UPDATE_URL="https://raw.githubusercontent.com/haithamaouati/tfetch/main
 
 # Fixed sizes
 readonly MIN_LABEL_WIDTH=7
+readonly MIN_WRAP_WIDTH=10
 readonly BAR_WIDTH=10
 readonly BAR_FULL="█"
 readonly BAR_EMPTY="░"
@@ -65,10 +66,12 @@ CONFIG_EXPLICIT=0
 USE_CONFIG=1
 CONFIG_ARGS=()
 
-# Custom banner, info rows and the result of the last helper call
+# Custom banner, info rows, wrapped lines, terminal width and the result of the last helper call
 CUSTOM_ART=()
 LABELS=()
 VALUES=()
+WRAPPED=()
+TERM_WIDTH=0
 REPLY=""
 
 # Output of a single uname call, filled by read_uname
@@ -610,12 +613,16 @@ build_styles() {
 
 # Banner
 
-# Put the width of a line in characters in REPLY, bytes and color markers do not count
-line_width() {
+# Put the number of characters of a text in REPLY, whatever the locale is
+char_width() {
     local LC_ALL=C
-    local bare=${1//\{[1-9]\}/}
-    bare=${bare//[$'\x80'-$'\xBF']/}
+    local bare=${1//[$'\x80'-$'\xBF']/}
     REPLY=${#bare}
+}
+
+# Put the width of a banner line in REPLY, the color markers do not count
+line_width() {
+    char_width "${1//\{[1-9]\}/}"
 }
 
 # Succeed when the named banner array follows the rules
@@ -1343,9 +1350,54 @@ collect_rows() {
     done
 }
 
+# Put the terminal width in TERM_WIDTH, it stays 0 when the output is not a terminal
+detect_width() {
+    local out cols=""
+    TERM_WIDTH=0
+    [[ -t 1 ]] || return 0
+    # Inside $( ) the output is a pipe, so ask the terminal itself, then the inherited input
+    out=$(stty size 2>/dev/null </dev/tty || stty size 2>/dev/null || true)
+    read -r _ cols <<<"$out" || true
+    if [[ ! $cols =~ ^[1-9][0-9]*$ ]]; then
+        cols=${COLUMNS:-}
+    fi
+    if [[ $cols =~ ^[1-9][0-9]*$ ]]; then
+        TERM_WIDTH=$cols
+    fi
+}
+
+# Split a text at the spaces into lines of at most LIMIT characters, the result is in WRAPPED
+# A word longer than LIMIT is kept whole on its own line
+wrap_text() {
+    local limit=$2 word line="" line_len=0 word_len
+    local -a words
+    WRAPPED=()
+    read -ra words <<<"$1" || true
+    for word in "${words[@]}"; do
+        char_width "$word"
+        word_len=$REPLY
+        if (( line_len == 0 )); then
+            line=$word
+            line_len=$word_len
+        elif (( line_len + 1 + word_len <= limit )); then
+            line+=" $word"
+            line_len=$(( line_len + 1 + word_len ))
+        else
+            WRAPPED+=("$line")
+            line=$word
+            line_len=$word_len
+        fi
+    done
+    if (( line_len > 0 )); then
+        WRAPPED+=("$line")
+    fi
+}
+
 # Build the final text of every info line in INFO_OUT
+# A value that does not fit the terminal is wrapped under the value column
 format_rows() {
-    local i label line width=$MIN_LABEL_WIDTH
+    local i label line chunk blank avail=0 width=$MIN_LABEL_WIDTH first
+    local -a chunks
     INFO_OUT=()
 
     # The label column is one space wider than the longest label
@@ -1355,6 +1407,16 @@ format_rows() {
         fi
     done
     width=$(( width + ${#SEPARATOR} ))
+    printf -v blank '%*s' "$width" ''
+
+    # Room for a value, one column is kept free, and nothing is wrapped when it is too small
+    if (( TERM_WIDTH > 0 )); then
+        avail=$(( TERM_WIDTH - ART_WIDTH - width - 1 ))
+        if (( avail < MIN_WRAP_WIDTH )); then
+            avail=0
+        fi
+    fi
+
     for (( i = 0; i < ${#LABELS[@]}; i++ )); do
         if [[ -z ${LABELS[i]} ]]; then
             INFO_OUT+=("${HEADING}${VALUES[i]}${RESET}")
@@ -1364,9 +1426,29 @@ format_rows() {
         if (( UPPER_LABELS )); then
             label=${label^^}
         fi
-        printf -v line '%s%-*s%s%s%s%s' "$HEADING" "$width" "$label$SEPARATOR" "$RESET" \
-            "$VALUE_STYLE" "${VALUES[i]}" "${VALUE_STYLE:+$RESET}"
-        INFO_OUT+=("$line")
+
+        chunks=("${VALUES[i]}")
+        if (( avail > 0 )); then
+            char_width "${VALUES[i]}"
+            if (( REPLY > avail )); then
+                wrap_text "${VALUES[i]}" "$avail"
+                if (( ${#WRAPPED[@]} )); then
+                    chunks=("${WRAPPED[@]}")
+                fi
+            fi
+        fi
+
+        # The label goes on the first line, the other lines start with blanks
+        first=1
+        for chunk in "${chunks[@]}"; do
+            if (( first )); then
+                printf -v line '%s%-*s%s' "$HEADING" "$width" "$label$SEPARATOR" "$RESET"
+                first=0
+            else
+                line=$blank
+            fi
+            INFO_OUT+=("$line$VALUE_STYLE$chunk${VALUE_STYLE:+$RESET}")
+        done
     done
 }
 
@@ -1463,6 +1545,7 @@ main() {
         return 0
     fi
 
+    detect_width
     format_rows
     render
 }
