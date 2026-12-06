@@ -7,7 +7,7 @@
 
 set -euo pipefail
 
-readonly VERSION="1.7.0"
+readonly VERSION="1.9.0"
 
 # Where -u downloads the latest script from
 # TFETCH_UPDATE_URL can override it, for example for testing
@@ -19,13 +19,18 @@ readonly BAR_WIDTH=10
 readonly BAR_FULL="█"
 readonly BAR_EMPTY="░"
 readonly MAX_SEPARATOR=5
+readonly MAX_QUOTE=200
 
 # Color names and their SGR codes
+# The basic names use the 16 terminal colors, the others use the 256-color palette
 declare -rA COLOR_NAMES=(
     [black]=30 [red]=31 [green]=32 [yellow]=33
     [blue]=34 [magenta]=35 [cyan]=36 [white]=37 [default]=39
     [light_black]=90 [light_red]=91 [light_green]=92 [light_yellow]=93
     [light_blue]=94 [light_magenta]=95 [light_cyan]=96 [light_white]=97
+    [purple]='38;5;128' [orange]='38;5;208' [pink]='38;5;205' [brown]='38;5;94'
+    [light_purple]='38;5;141' [light_orange]='38;5;215'
+    [light_pink]='38;5;218' [light_brown]='38;5;137'
 )
 
 # Info lines in display order, these are the names --enable and --disable accept
@@ -44,6 +49,7 @@ LAYOUT="side"
 BANNER="tux"
 ASCII_FILE=""
 SEPARATOR=""
+QUOTE=""
 BANNER_COLORS=()
 HEADING_COLOR=""
 VALUE_COLOR=""
@@ -87,6 +93,7 @@ readonly USE_COLOR BOLD UNDERLINE RESET
 # BANNER_STYLES is indexed 1 to 9 like the color markers in the banners
 HEADING=""
 VALUE_STYLE=""
+QUOTE_STYLE=""
 BANNER_STYLE=""
 BANNER_STYLES=()
 
@@ -143,6 +150,15 @@ readonly ART_TERM=(
 '|          |  '
 '|__________|  '
 '   _|__|_     '
+)
+readonly ART_HELLOKITTY=(
+'⠀⢀⠤⣀⣀⣴⣶⣔⢂⠀⠀  '
+'⠀⠸⠀⠀⠀⠻⠿⢿⣿⡇⠀  '
+'⢀⣸⠀⡀⠀⠀⠀⢠⠀⣗⡂  '
+'⠀⢚⣄⡁⠀⠛⠀⢀⡰⢷⠀  '
+'⠀⢠⢎⣿⣿⣭⣽⣿⡄⠜⠀  '
+'⠀⠘⢺⣿⣿⣿⣿⣿⡇⠀⠀  '
+'⠀⠀⠐⠤⠤⠼⠤⠤⠄⠀⠀  '
 )
 
 # Small messages
@@ -210,6 +226,7 @@ ${BOLD}Appearance:${RESET}
   -c, --clear                Clear the terminal screen before displaying info
       --upper                Show the info labels in upper case
       --separator TEXT       Put TEXT after every info label (up to ${MAX_SEPARATOR} characters)
+      --quote TEXT           Show TEXT below the info (up to ${MAX_QUOTE} characters)
 
 ${BOLD}General:${RESET}
       --config FILE          Read the settings from FILE
@@ -221,10 +238,10 @@ ${BOLD}General:${RESET}
   -h, --help                 Show this help message and exit
 
 COLOR is a name, a 256-color index (0-255) or an SGR sequence such as "1;31".
-Names: black, red, green, yellow, blue, magenta, cyan, white, default and
-light_black, light_red, light_green, light_yellow, light_blue, light_magenta,
-light_cyan, light_white. The ASCII art value can hold up to nine colors separated
-by commas, for the {1} to {9} markers of the art.
+Names: black, red, green, yellow, blue, magenta, cyan, white, default, purple,
+orange, pink, brown, and a light_ version of each except default (light_red,
+light_purple, light_brown...). The ASCII art value can hold up to nine colors
+separated by commas, for the {1} to {9} markers of the art.
 Built-in ASCII art: $(list_banners)
 Info lines: $(list_info_lines)
 Config file: $(default_config)
@@ -232,6 +249,8 @@ Config file: $(default_config)
 ${BOLD}Examples:${RESET}
   tfetch -a
   tfetch -C blue green white --ascii android
+  tfetch -c --ascii hellokitty -C 205 218
+  tfetch --quote "Hello world"
   tfetch -C blue,yellow green
   tfetch --ascii ~/art.txt -l below
   tfetch -l above
@@ -285,6 +304,14 @@ set_separator() {
     [[ $1 != *[[:cntrl:]]* ]] || die "the separator cannot contain control characters." 2
     (( ${#1} <= MAX_SEPARATOR )) || die "the separator can have at most ${MAX_SEPARATOR} characters." 2
     SEPARATOR=$1
+}
+
+# Accept a short text without control characters to show below the info
+set_quote() {
+    [[ -n $1 ]] || die "option '--quote' requires a text." 2
+    [[ $1 != *[[:cntrl:]]* ]] || die "the quote cannot contain control characters." 2
+    (( ${#1} <= MAX_QUOTE )) || die "the quote can have at most ${MAX_QUOTE} characters." 2
+    QUOTE=$1
 }
 
 # Remember an extra directory for the disk line, a leading ~/ is expanded
@@ -370,7 +397,7 @@ add_config_option() {
             [[ -n $value ]] || die "$where: '$key' needs a value." 2
             CONFIG_ARGS+=("--$key=${value/#\~\//${HOME:-}/}")
             ;;
-        layout|separator)
+        layout|separator|quote)
             [[ -n $value ]] || die "$where: '$key' needs a value." 2
             CONFIG_ARGS+=("--$key=$value")
             ;;
@@ -497,6 +524,12 @@ parse_args() {
                 shift
                 ;;
             --separator=*) set_separator "${1#*=}" ;;
+            --quote)
+                (( $# >= 2 )) || die "option '$1' requires a text." 2
+                set_quote "$2"
+                shift
+                ;;
+            --quote=*)     set_quote "${1#*=}" ;;
             --config)      shift ;;
             --config=*|--no-config) ;;
             --doctor)      run_doctor; exit 0 ;;
@@ -573,6 +606,11 @@ build_styles() {
         fi
     done
     BANNER_STYLE=${BANNER_STYLES[1]:-}
+
+    # The quote is italic and takes the output color
+    if (( USE_COLOR )); then
+        QUOTE_STYLE=$'\e[3m'$VALUE_STYLE
+    fi
 }
 
 # Banner
@@ -1390,6 +1428,11 @@ render() {
             print_side
             ;;
     esac
+
+    # The quote and the palette line up with the info
+    if [[ -n $QUOTE ]]; then
+        printf '\n%*s%s%s%s\n' "$ART_WIDTH" '' "$QUOTE_STYLE" "$QUOTE" "${QUOTE_STYLE:+$RESET}"
+    fi
 
     # The palette is made of colors, so it needs a color terminal
     if (( SHOW_PALETTE && USE_COLOR )); then

@@ -28,11 +28,11 @@
   - Color palette
 - Works offline — no external dependencies, no extra Termux packages
 - Fast, lightweight, and silent on errors
-- ASCII art included (tux, android, android_small and term), with multi-color support
+- ASCII art included (tux, android, android_small, term and hellokitty), with multi-color support
 - Use your own ASCII art from a file, or show no ASCII art at all
 - Choose which info lines to show or hide, and in which order
 - Optional memory and disk bars and percentages
-- Plain output for scripts, a config file, and a built-in `--doctor` check
+- Plain output for scripts, a config file, a quote line, and a built-in `--doctor` check
 
 ## Installation
 
@@ -67,6 +67,7 @@ tfetch [OPTIONS]
 |  | `--off` | Show the info without ASCII art |
 |  | `--upper` | Show the info labels in upper case |
 |  | `--separator` | Put a short text (up to 5 characters) after every info label |
+|  | `--quote` | Show a text below the info (up to 200 characters) |
 | `-l` | `--layout` | Show the info beside (`side`, default), below (`below`) or above (`above`) the banner |
 | `-a` | `--all` | Show all information, including `-p`, date, time, device, CPU, GPU, disk, battery, and extra version details |
 | `-C`| `--color` | Set the colors of the ASCII art, the titles and the output, in that order (one to three values). Each is a color name, a 256-color index (0-255) or an SGR sequence such as "1;31" |
@@ -100,10 +101,13 @@ tfetch --palette
 ```
 `--ascii NAME|FILE`
 
-​Use a built-in ASCII art (`tux`, `android`, `android_small` or `term`; default: tux) or a custom one from a plain text file. A file with 7 lines is shown beside the info, any other size is shown above it. Short lines are padded and color codes are removed (use `-C` to color it, see [ASCII Art Colors](#ascii-art-colors)). If a file has the same name as a built-in one, write it as `./tux`.
+​Use a built-in ASCII art (`tux`, `android`, `android_small`, `term` or `hellokitty`; default: tux) or a custom one from a plain text file. A file with 7 lines is shown beside the info, any other size is shown above it. Short lines are padded and color codes are removed (use `-C` to color it, see [ASCII Art Colors](#ascii-art-colors)). If a file has the same name as a built-in one, write it as `./tux`.
 ```
 # Built-in ASCII art
 tfetch --ascii android
+
+# Hello Kitty ASCII art, in pink (art 205, titles 218)
+tfetch --clear --ascii hellokitty --color 205 218
 
 # Custom ASCII art from a file
 tfetch --ascii path/to/ascii.txt
@@ -132,7 +136,7 @@ tfetch --all
 
 ​Set the colors of the ASCII art, the titles (the info labels and the user@host line) and the output (the values), in that order. You can give one, two or three values. The ASCII art and the titles are bold, the output is not. A color is a name, a 256-color index (`0-255`) or an SGR sequence (e.g., `"1;31"`).
 
-Names: `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, `default`, and `light_black`, `light_red`, `light_green`, `light_yellow`, `light_blue`, `light_magenta`, `light_cyan`, `light_white`.
+Names: `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, `default`, `purple`, `orange`, `pink`, `brown`, and a `light_` version of each one except `default`: `light_black`, `light_red`, `light_green`, `light_yellow`, `light_blue`, `light_magenta`, `light_cyan`, `light_white`, `light_purple`, `light_orange`, `light_pink` and `light_brown`. `purple`, `orange`, `pink` and `brown` (and their light versions) use the 256-color palette.
 ```
 # ASCII art in red
 tfetch --color red
@@ -142,6 +146,9 @@ tfetch -C blue green
 
 # ASCII art in blue, titles in green, output in white
 tfetch -C blue green white
+
+# ASCII art in orange, titles in light pink
+tfetch -C orange light_pink
 
 # Using a 256-color index (e.g., 208 for bright orange)
 tfetch -C 208
@@ -193,6 +200,12 @@ tfetch --plain --enable memory
 Show the info labels in upper case, and put a short text after every label.
 ```
 tfetch --upper --separator ":"
+```
+`--quote TEXT`
+
+Show a text below the info, in italic and in the output color. It is not an info line, so `--enable` and `--disable` do not affect it, and `--plain` does not print it.
+```
+tfetch --quote "hello world"
 ```
 `--config FILE`, `--no-config`
 
@@ -258,6 +271,7 @@ tfetch reads `~/.config/tfetch/config` if it exists (`$XDG_CONFIG_HOME` and `$TF
 | `ascii` | a built-in name or a file path | `--ascii` |
 | `layout` | `side`, `below` or `above` | `-l` |
 | `separator` | up to 5 characters | `--separator` |
+| `quote` | a text | `--quote` |
 | `disable`, `enable` | info line names, separated by spaces or commas | `--disable`, `--enable` |
 | `disk` | a directory (one per line) | `--disk` |
 | `all`, `palette`, `clear`, `off`, `upper`, `bar`, `percent` | `yes` or `no` | `-a`, `-p`, `-c`, `--off`, `--upper`, `--bar`, `--percent` |
