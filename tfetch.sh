@@ -7,7 +7,7 @@
 
 set -euo pipefail
 
-readonly VERSION="1.10.0"
+readonly VERSION="1.11.0"
 
 # Where -u downloads the latest script from
 # TFETCH_UPDATE_URL can override it, for example for testing
@@ -21,6 +21,19 @@ readonly BAR_FULL="█"
 readonly BAR_EMPTY="░"
 readonly MAX_SEPARATOR=5
 readonly MAX_QUOTE=200
+
+# Icons for --icon, Nerd Font glyphs written as UTF-8 bytes so they work in any locale
+# Each icon is followed by two spaces, and the title line has none
+declare -rA ICONS=(
+    [os]=$'\xef\x9a\xa6' [os_android]=$'\xef\x85\xbb' [host]=$'\xef\x9b\x83'
+    [device]=$'\xef\x84\x8b' [kernel]=$'\xef\x85\xbc' [uptime]=$'\xef\x92\x9b'
+    [pkgs]=$'\xef\x92\x87' [shell]=$'\xee\x9e\xa2' [cpu]=$'\xef\xa1\x9a'
+    [gpu]=$'\xef\x86\xb3' [memory]=$'\xef\x8b\x9b' [disk]=$'\xef\x82\xa0'
+    [battery]=$'\xef\x89\x80' [date]=$'\xef\x81\xb3' [time]=$'\xef\x80\x97'
+    [quote]=$'\xef\x84\x8d'
+)
+readonly ICON_COLS=3
+readonly ICON_GAP="  "
 
 # Color names and their SGR codes
 # The basic names use the 16 terminal colors, the others use the 256-color palette
@@ -43,6 +56,7 @@ SHOW_PALETTE=0
 SHOW_ALL=0
 SHOW_BAR=0
 SHOW_PERCENT=0
+SHOW_ICONS=0
 UPPER_LABELS=0
 PLAIN=0
 NO_ART=0
@@ -227,6 +241,8 @@ ${BOLD}Appearance:${RESET}
                              (above) the ASCII art
   -c, --clear                Clear the terminal screen before displaying info
       --upper                Show the info labels in upper case
+      --icon                 Show an icon before every info line (needs a Nerd
+                             Font, see the README)
       --separator TEXT       Put TEXT after every info label (up to ${MAX_SEPARATOR} characters)
       --quote TEXT           Show TEXT as the last info line, between quotation
                              marks (up to ${MAX_QUOTE} characters)
@@ -254,6 +270,7 @@ ${BOLD}Examples:${RESET}
   tfetch -C blue green white --ascii android
   tfetch -c --ascii hellokitty -C 205 218
   tfetch --quote "Hello world"
+  tfetch --icon -C blue green white
   tfetch -C blue,yellow green
   tfetch --ascii ~/art.txt -l below
   tfetch -l above
@@ -404,7 +421,7 @@ add_config_option() {
             [[ -n $value ]] || die "$where: '$key' needs a value." 2
             CONFIG_ARGS+=("--$key=$value")
             ;;
-        all|palette|clear|off|upper|bar|percent)
+        all|palette|clear|off|upper|bar|percent|icon)
             case ${value,,} in
                 true|yes|on|1) CONFIG_ARGS+=("--$key") ;;
                 false|no|off|0) ;;
@@ -521,6 +538,7 @@ parse_args() {
             --layout=*)    set_layout "${1#*=}" ;;
             -c|--clear)    CLEAR_SCREEN=1 ;;
             --upper)       UPPER_LABELS=1 ;;
+            --icon)        SHOW_ICONS=1 ;;
             --separator)
                 (( $# >= 2 )) || die "option '$1' requires a text." 2
                 set_separator "$2"
@@ -1229,6 +1247,14 @@ doctor_battery() {
     fi
 }
 
+doctor_icons() {
+    if [[ -f ${HOME:-}/.termux/font.ttf || -f ${HOME:-}/.termux/font.otf ]]; then
+        doctor_line ok icons "~/.termux/font.ttf found, --icon needs it to be a Nerd Font"
+    else
+        doctor_line warn icons "no ~/.termux/font.ttf, --icon needs a Nerd Font there"
+    fi
+}
+
 run_doctor() {
     printf '\nWhat this device lets tfetch read:\n\n'
     doctor_os
@@ -1240,6 +1266,7 @@ run_doctor() {
     doctor_memory
     doctor_disk
     doctor_battery
+    doctor_icons
     printf '\n'
 }
 
@@ -1350,6 +1377,15 @@ collect_rows() {
     done
 }
 
+# Put the icon of an info line in REPLY, empty when it has none
+get_icon() {
+    local name=$1
+    if [[ $name == os && ${UNAME_O,,} == android ]]; then
+        name=os_android
+    fi
+    REPLY=${ICONS[$name]:-}
+}
+
 # Put the terminal width in TERM_WIDTH, it stays 0 when the output is not a terminal
 detect_width() {
     local out cols=""
@@ -1396,7 +1432,7 @@ wrap_text() {
 # Build the final text of every info line in INFO_OUT
 # A value that does not fit the terminal is wrapped under the value column
 format_rows() {
-    local i label line chunk blank avail=0 width=$MIN_LABEL_WIDTH first
+    local i label line chunk blank prefix icon avail=0 width=$MIN_LABEL_WIDTH first icon_cols=0
     local -a chunks
     INFO_OUT=()
 
@@ -1407,11 +1443,16 @@ format_rows() {
         fi
     done
     width=$(( width + ${#SEPARATOR} ))
-    printf -v blank '%*s' "$width" ''
+
+    # With icons every line starts with an icon column, except the title
+    if (( SHOW_ICONS )); then
+        icon_cols=$ICON_COLS
+    fi
+    printf -v blank '%*s' $(( icon_cols + width )) ''
 
     # Room for a value, one column is kept free, and nothing is wrapped when it is too small
     if (( TERM_WIDTH > 0 )); then
-        avail=$(( TERM_WIDTH - ART_WIDTH - width - 1 ))
+        avail=$(( TERM_WIDTH - ART_WIDTH - icon_cols - width - 1 ))
         if (( avail < MIN_WRAP_WIDTH )); then
             avail=0
         fi
@@ -1423,6 +1464,19 @@ format_rows() {
             continue
         fi
         label=${LABELS[i]}
+
+        # The icon has the color of the output
+        prefix=""
+        if (( SHOW_ICONS )); then
+            get_icon "$label"
+            icon=$REPLY
+            if [[ -n $icon ]]; then
+                prefix="$VALUE_STYLE$icon${VALUE_STYLE:+$RESET}$ICON_GAP"
+            else
+                printf -v prefix '%*s' "$ICON_COLS" ''
+            fi
+        fi
+
         if (( UPPER_LABELS )); then
             label=${label^^}
         fi
@@ -1442,7 +1496,7 @@ format_rows() {
         first=1
         for chunk in "${chunks[@]}"; do
             if (( first )); then
-                printf -v line '%s%-*s%s' "$HEADING" "$width" "$label$SEPARATOR" "$RESET"
+                printf -v line '%s%s%-*s%s' "$prefix" "$HEADING" "$width" "$label$SEPARATOR" "$RESET"
                 first=0
             else
                 line=$blank

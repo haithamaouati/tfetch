@@ -33,6 +33,7 @@
 - Choose which info lines to show or hide, and in which order
 - Optional memory and disk bars and percentages
 - Long values wrap to the terminal width, lined up under the value column
+- Optional icons before every info line (`--icon`, needs a Nerd Font)
 - Plain output for scripts, a config file, a quote line, and a built-in `--doctor` check
 
 ## Installation
@@ -67,6 +68,7 @@ tfetch [OPTIONS]
 |  | `--ascii` | Use a built-in ASCII art (default: tux) or a custom one from a text file |
 |  | `--off` | Show the info without ASCII art |
 |  | `--upper` | Show the info labels in upper case |
+|  | `--icon` | Show an icon before every info line (needs a Nerd Font) |
 |  | `--separator` | Put a short text (up to 5 characters) after every info label |
 |  | `--quote` | Show a text as the last info line, between quotation marks (up to 200 characters) |
 | `-l` | `--layout` | Show the info beside (`side`, default), below (`below`) or above (`above`) the banner |
@@ -196,6 +198,20 @@ Print only the values, one per line, without labels, colors, ASCII art or palett
 ```
 tfetch --plain --enable memory
 ```
+`--icon`
+
+Show an icon before every info line. Icons are only shown with this flag, and they take the color of the output, which is the third `-C` value. They are Nerd Font glyphs, so you need a Nerd Font in Termux, otherwise they show as empty boxes. For example, with [MesloLGS NF](https://github.com/romkatv/powerlevel10k-media) saved as `font.ttf`:
+```
+mv font.ttf ~/.termux/
+termux-reload-settings
+```
+Then:
+```
+tfetch --icon
+tfetch --icon -C blue green white
+```
+The title line has no icon, and `--plain` never prints icons. `tfetch --doctor` tells you whether `~/.termux/font.ttf` exists.
+
 `--upper`, `--separator TEXT`
 
 Show the info labels in upper case, and put a short text after every label.
@@ -278,7 +294,7 @@ tfetch reads `~/.config/tfetch/config` if it exists (`$XDG_CONFIG_HOME` and `$TF
 | `quote` | a text | `--quote` |
 | `disable`, `enable` | info line names, separated by spaces or commas | `--disable`, `--enable` |
 | `disk` | a directory (one per line) | `--disk` |
-| `all`, `palette`, `clear`, `off`, `upper`, `bar`, `percent` | `yes` or `no` | `-a`, `-p`, `-c`, `--off`, `--upper`, `--bar`, `--percent` |
+| `all`, `palette`, `clear`, `off`, `upper`, `bar`, `percent`, `icon` | `yes` or `no` | `-a`, `-p`, `-c`, `--off`, `--upper`, `--bar`, `--percent`, `--icon` |
 
 ```
 # ~/.config/tfetch/config
