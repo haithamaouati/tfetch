@@ -7,7 +7,7 @@
 
 set -euo pipefail
 
-readonly VERSION="1.11.0"
+readonly VERSION="1.12.0"
 
 # Where -u downloads the latest script from
 # TFETCH_UPDATE_URL can override it, for example for testing
@@ -23,7 +23,7 @@ readonly MAX_SEPARATOR=5
 readonly MAX_QUOTE=200
 
 # Icons for --icon, Nerd Font glyphs written as UTF-8 bytes so they work in any locale
-# Each icon is followed by two spaces, and the title line has none
+# Each icon is followed by one space, and the title line has none
 declare -rA ICONS=(
     [os]=$'\xef\x9a\xa6' [os_android]=$'\xef\x85\xbb' [host]=$'\xef\x9b\x83'
     [device]=$'\xef\x84\x8b' [kernel]=$'\xef\x85\xbc' [uptime]=$'\xef\x92\x9b'
@@ -32,8 +32,8 @@ declare -rA ICONS=(
     [battery]=$'\xef\x89\x80' [date]=$'\xef\x81\xb3' [time]=$'\xef\x80\x97'
     [quote]=$'\xef\x84\x8d'
 )
-readonly ICON_COLS=3
-readonly ICON_GAP="  "
+readonly ICON_COLS=2
+readonly ICON_GAP=" "
 
 # Color names and their SGR codes
 # The basic names use the 16 terminal colors, the others use the 256-color palette
@@ -57,6 +57,7 @@ SHOW_ALL=0
 SHOW_BAR=0
 SHOW_PERCENT=0
 SHOW_ICONS=0
+ICON_COLOR=""
 UPPER_LABELS=0
 PLAIN=0
 NO_ART=0
@@ -110,6 +111,7 @@ readonly USE_COLOR BOLD UNDERLINE RESET
 # BANNER_STYLES is indexed 1 to 9 like the color markers in the banners
 HEADING=""
 VALUE_STYLE=""
+ICON_STYLE=""
 BANNER_STYLE=""
 BANNER_STYLES=()
 
@@ -241,8 +243,8 @@ ${BOLD}Appearance:${RESET}
                              (above) the ASCII art
   -c, --clear                Clear the terminal screen before displaying info
       --upper                Show the info labels in upper case
-      --icon                 Show an icon before every info line (needs a Nerd
-                             Font, see the README)
+      --icon [COLOR]         Show an icon before every info line, in COLOR or in
+                             the output color (needs a Nerd Font, see the README)
       --separator TEXT       Put TEXT after every info label (up to ${MAX_SEPARATOR} characters)
       --quote TEXT           Show TEXT as the last info line, between quotation
                              marks (up to ${MAX_QUOTE} characters)
@@ -271,6 +273,7 @@ ${BOLD}Examples:${RESET}
   tfetch -c --ascii hellokitty -C 205 218
   tfetch --quote "Hello world"
   tfetch --icon -C blue green white
+  tfetch --icon pink
   tfetch -C blue,yellow green
   tfetch --ascii ~/art.txt -l below
   tfetch -l above
@@ -417,11 +420,20 @@ add_config_option() {
             [[ -n $value ]] || die "$where: '$key' needs a value." 2
             CONFIG_ARGS+=("--$key=${value/#\~\//${HOME:-}/}")
             ;;
+        icon)
+            # yes or no, anything else is the color of the icons
+            case ${value,,} in
+                true|yes|on|1) CONFIG_ARGS+=("--icon") ;;
+                false|no|off|0) ;;
+                "") die "$where: 'icon' needs a value." 2 ;;
+                *) CONFIG_ARGS+=("--icon=$value") ;;
+            esac
+            ;;
         layout|separator|quote)
             [[ -n $value ]] || die "$where: '$key' needs a value." 2
             CONFIG_ARGS+=("--$key=$value")
             ;;
-        all|palette|clear|off|upper|bar|percent|icon)
+        all|palette|clear|off|upper|bar|percent)
             case ${value,,} in
                 true|yes|on|1) CONFIG_ARGS+=("--$key") ;;
                 false|no|off|0) ;;
@@ -538,7 +550,18 @@ parse_args() {
             --layout=*)    set_layout "${1#*=}" ;;
             -c|--clear)    CLEAR_SCREEN=1 ;;
             --upper)       UPPER_LABELS=1 ;;
-            --icon)        SHOW_ICONS=1 ;;
+            --icon)
+                SHOW_ICONS=1
+                # An optional color for the icons
+                if (( $# >= 2 )) && [[ $2 != -* ]]; then
+                    ICON_COLOR=$2
+                    shift
+                fi
+                ;;
+            --icon=*)
+                SHOW_ICONS=1
+                ICON_COLOR=${1#*=}
+                ;;
             --separator)
                 (( $# >= 2 )) || die "option '$1' requires a text." 2
                 set_separator "$2"
@@ -600,6 +623,7 @@ build_styles() {
     local i color
     HEADING=$BOLD
     VALUE_STYLE=""
+    ICON_STYLE=""
     BANNER_STYLES=()
 
     if [[ -n $HEADING_COLOR ]]; then
@@ -613,6 +637,15 @@ build_styles() {
         color_to_seq "$VALUE_COLOR" || invalid_color "output" "$VALUE_COLOR"
         if (( USE_COLOR )); then
             VALUE_STYLE=$'\e'"[${REPLY}m"
+        fi
+    fi
+
+    # The icons take the color of the output unless they have their own
+    ICON_STYLE=$VALUE_STYLE
+    if [[ -n $ICON_COLOR ]]; then
+        color_to_seq "$ICON_COLOR" || invalid_color "icon" "$ICON_COLOR"
+        if (( USE_COLOR )); then
+            ICON_STYLE=$'\e'"[${REPLY}m"
         fi
     fi
 
@@ -1465,13 +1498,13 @@ format_rows() {
         fi
         label=${LABELS[i]}
 
-        # The icon has the color of the output
+        # The icon has its own color, the output color by default
         prefix=""
         if (( SHOW_ICONS )); then
             get_icon "$label"
             icon=$REPLY
             if [[ -n $icon ]]; then
-                prefix="$VALUE_STYLE$icon${VALUE_STYLE:+$RESET}$ICON_GAP"
+                prefix="$ICON_STYLE$icon${ICON_STYLE:+$RESET}$ICON_GAP"
             else
                 printf -v prefix '%*s' "$ICON_COLS" ''
             fi
