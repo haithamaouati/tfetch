@@ -7,7 +7,7 @@
 
 set -euo pipefail
 
-readonly VERSION="1.12.0"
+readonly VERSION="1.14.0"
 
 # Where -u downloads the latest script from
 # TFETCH_UPDATE_URL can override it, for example for testing
@@ -20,13 +20,16 @@ readonly BAR_WIDTH=10
 readonly BAR_FULL="█"
 readonly BAR_EMPTY="░"
 readonly MAX_SEPARATOR=5
+
+# Parts of the output that can have their own color, art is {1} and art2 to art9 are {2} to {9}
+readonly COLOR_ROLES=(art art2 art3 art4 art5 art6 art7 art8 art9 label icon output)
 readonly MAX_QUOTE=200
 
 # Icons for --icon, Nerd Font glyphs written as UTF-8 bytes so they work in any locale
 # Each icon is followed by one space, and the title line has none
 declare -rA ICONS=(
     [os]=$'\xef\x9a\xa6' [os_android]=$'\xef\x85\xbb' [host]=$'\xef\x9b\x83'
-    [device]=$'\xef\x84\x8b' [kernel]=$'\xef\x85\xbc' [uptime]=$'\xef\x92\x9b'
+    [device]=$'\xef\x84\x8a' [kernel]=$'\xef\x85\xbc' [uptime]=$'\xef\x92\x9b'
     [pkgs]=$'\xef\x92\x87' [shell]=$'\xee\x9e\xa2' [cpu]=$'\xef\xa1\x9a'
     [gpu]=$'\xef\x86\xb3' [memory]=$'\xef\x8b\x9b' [disk]=$'\xef\x82\xa0'
     [battery]=$'\xef\x89\x80' [date]=$'\xef\x81\xb3' [time]=$'\xef\x80\x97'
@@ -47,6 +50,71 @@ declare -rA COLOR_NAMES=(
     [light_pink]='38;5;218' [light_brown]='38;5;137'
 )
 
+# Names of the 256-color palette (the xterm names in lower case with underscores)
+# A name shared by several colors, or with a name above, ends with its number, like blue3_19
+readonly XTERM_NAMES="
+black_0:0 maroon:1 green_2:2 olive:3 navy:4 purple_5:5 teal:6 silver:7
+grey:8 red_9:9 lime:10 yellow_11:11 blue_12:12 fuchsia:13 aqua:14
+white_15:15 grey0:16 navy_blue:17 dark_blue:18 blue3_19:19 blue3_20:20
+blue1:21 dark_green:22 deep_sky_blue4_23:23 deep_sky_blue4_24:24
+deep_sky_blue4_25:25 dodger_blue3:26 dodger_blue2:27 green4:28
+spring_green4:29 turquoise4:30 deep_sky_blue3_31:31 deep_sky_blue3_32:32
+dodger_blue1:33 green3_34:34 spring_green3_35:35 dark_cyan:36
+light_sea_green:37 deep_sky_blue2:38 deep_sky_blue1:39 green3_40:40
+spring_green3_41:41 spring_green2_42:42 cyan3:43 dark_turquoise:44
+turquoise2:45 green1:46 spring_green2_47:47 spring_green1:48
+medium_spring_green:49 cyan2:50 cyan1:51 dark_red_52:52 deep_pink4_53:53
+purple4_54:54 purple4_55:55 purple3:56 blue_violet:57 orange4_58:58
+grey37:59 medium_purple4:60 slate_blue3_61:61 slate_blue3_62:62
+royal_blue1:63 chartreuse4:64 dark_sea_green4_65:65 pale_turquoise4:66
+steel_blue:67 steel_blue3:68 cornflower_blue:69 chartreuse3_70:70
+dark_sea_green4_71:71 cadet_blue_72:72 cadet_blue_73:73 sky_blue3:74
+steel_blue1_75:75 chartreuse3_76:76 pale_green3_77:77 sea_green3:78
+aquamarine3:79 medium_turquoise:80 steel_blue1_81:81 chartreuse2_82:82
+sea_green2:83 sea_green1_84:84 sea_green1_85:85 aquamarine1_86:86
+dark_slate_gray2:87 dark_red_88:88 deep_pink4_89:89 dark_magenta_90:90
+dark_magenta_91:91 dark_violet_92:92 purple_93:93 orange4_94:94
+light_pink4:95 plum4:96 medium_purple3_97:97 medium_purple3_98:98
+slate_blue1:99 yellow4_100:100 wheat4:101 grey53:102 light_slate_grey:103
+medium_purple:104 light_slate_blue:105 yellow4_106:106
+dark_olive_green3_107:107 dark_sea_green:108 light_sky_blue3_109:109
+light_sky_blue3_110:110 sky_blue2:111 chartreuse2_112:112
+dark_olive_green3_113:113 pale_green3_114:114 dark_sea_green3_115:115
+dark_slate_gray3:116 sky_blue1:117 chartreuse1:118 light_green_119:119
+light_green_120:120 pale_green1_121:121 aquamarine1_122:122
+dark_slate_gray1:123 red3_124:124 deep_pink4_125:125 medium_violet_red:126
+magenta3_127:127 dark_violet_128:128 purple_129:129 dark_orange3_130:130
+indian_red_131:131 hot_pink3_132:132 medium_orchid3:133 medium_orchid:134
+medium_purple2_135:135 dark_goldenrod:136 light_salmon3_137:137
+rosy_brown:138 grey63:139 medium_purple2_140:140 medium_purple1:141
+gold3_142:142 dark_khaki:143 navajo_white3:144 grey69:145
+light_steel_blue3:146 light_steel_blue:147 yellow3_148:148
+dark_olive_green3_149:149 dark_sea_green3_150:150 dark_sea_green2_151:151
+light_cyan3:152 light_sky_blue1:153 green_yellow:154 dark_olive_green2:155
+pale_green1_156:156 dark_sea_green2_157:157 dark_sea_green1_158:158
+pale_turquoise1:159 red3_160:160 deep_pink3_161:161 deep_pink3_162:162
+magenta3_163:163 magenta3_164:164 magenta2_165:165 dark_orange3_166:166
+indian_red_167:167 hot_pink3_168:168 hot_pink2:169 orchid:170
+medium_orchid1_171:171 orange3:172 light_salmon3_173:173 light_pink3:174
+pink3:175 plum3:176 violet:177 gold3_178:178 light_goldenrod3:179 tan:180
+misty_rose3:181 thistle3:182 plum2:183 yellow3_184:184 khaki3:185
+light_goldenrod2_186:186 light_yellow3:187 grey84:188 light_steel_blue1:189
+yellow2:190 dark_olive_green1_191:191 dark_olive_green1_192:192
+dark_sea_green1_193:193 honeydew2:194 light_cyan1:195 red1:196
+deep_pink2:197 deep_pink1_198:198 deep_pink1_199:199 magenta2_200:200
+magenta1:201 orange_red1:202 indian_red1_203:203 indian_red1_204:204
+hot_pink_205:205 hot_pink_206:206 medium_orchid1_207:207 dark_orange:208
+salmon1:209 light_coral:210 pale_violet_red1:211 orchid2:212 orchid1:213
+orange1:214 sandy_brown:215 light_salmon1:216 light_pink1:217 pink1:218
+plum1:219 gold1:220 light_goldenrod2_221:221 light_goldenrod2_222:222
+navajo_white1:223 misty_rose1:224 thistle1:225 yellow1:226
+light_goldenrod1:227 khaki1:228 wheat1:229 cornsilk1:230 grey100:231
+grey3:232 grey7:233 grey11:234 grey15:235 grey19:236 grey23:237 grey27:238
+grey30:239 grey35:240 grey39:241 grey42:242 grey46:243 grey50:244 grey54:245
+grey58:246 grey62:247 grey66:248 grey70:249 grey74:250 grey78:251 grey82:252
+grey85:253 grey89:254 grey93:255
+"
+
 # Info lines in display order, these are the names --enable and --disable accept
 readonly INFO_LINES=(title os host device kernel uptime pkgs shell cpu gpu memory disk battery date time quote)
 
@@ -57,7 +125,6 @@ SHOW_ALL=0
 SHOW_BAR=0
 SHOW_PERCENT=0
 SHOW_ICONS=0
-ICON_COLOR=""
 UPPER_LABELS=0
 PLAIN=0
 NO_ART=0
@@ -66,10 +133,8 @@ BANNER="tux"
 ASCII_FILE=""
 SEPARATOR=""
 QUOTE=""
-BANNER_COLORS=()
-HEADING_COLOR=""
-VALUE_COLOR=""
 DISK_PATHS=()
+declare -A COLORS=()
 declare -A DISABLED=()
 declare -A ENABLED=()
 ENABLE_ORDER=()
@@ -235,16 +300,16 @@ ${BOLD}Information:${RESET}
       --plain                Print only the values, one per line, for scripts
 
 ${BOLD}Appearance:${RESET}
-  -C, --color COLOR...       Set the colors of the ASCII art, the titles and the
-                             output, in that order (one to three values)
+  -C, --color ROLE=COLOR...  Set the color of the art, icon, label or output, for
+                             example art=blue,label=green (see Colors below)
       --ascii NAME|FILE      Use a built-in ASCII art or a text file
       --off                  Show the info without ASCII art
   -l, --layout NAME          Show the info beside (side), below (below) or above
                              (above) the ASCII art
   -c, --clear                Clear the terminal screen before displaying info
       --upper                Show the info labels in upper case
-      --icon [COLOR]         Show an icon before every info line, in COLOR or in
-                             the output color (needs a Nerd Font, see the README)
+      --icon                 Show an icon before every info line (needs a Nerd
+                             Font, see the README)
       --separator TEXT       Put TEXT after every info label (up to ${MAX_SEPARATOR} characters)
       --quote TEXT           Show TEXT as the last info line, between quotation
                              marks (up to ${MAX_QUOTE} characters)
@@ -258,23 +323,27 @@ ${BOLD}General:${RESET}
       --author               Show the author and exit
   -h, --help                 Show this help message and exit
 
+Colors: ROLE=COLOR pairs separated by commas or spaces, and -C can be repeated.
+ROLE is art (the ASCII art), icon, label (the info labels and the title line) or
+output (the values). A role you do not set keeps the terminal color, and the icons
+use the output color. For several colors in one ASCII art, art2 to art9 are the
+{2} to {9} markers of the art (art is {1}).
 COLOR is a name, a 256-color index (0-255) or an SGR sequence such as "1;31".
 Names: black, red, green, yellow, blue, magenta, cyan, white, default, purple,
 orange, pink, brown, and a light_ version of each except default (light_red,
-light_purple, light_brown...). The ASCII art value can hold up to nine colors
-separated by commas, for the {1} to {9} markers of the art.
+light_purple, light_brown...). Every name of the 256-color palette works too, such
+as hot_pink, navy_blue or grey50 (see the README).
 Built-in ASCII art: $(list_banners)
 Info lines: $(list_info_lines)
 Config file: $(default_config)
 
 ${BOLD}Examples:${RESET}
   tfetch -a
-  tfetch -C blue green white --ascii android
-  tfetch -c --ascii hellokitty -C 205 218
+  tfetch -C art=blue,label=green,output=white --ascii android
+  tfetch -c --ascii hellokitty -C art=205,label=218
   tfetch --quote "Hello world"
-  tfetch --icon -C blue green white
-  tfetch --icon pink
-  tfetch -C blue,yellow green
+  tfetch --icon -C art=blue label=green icon=pink
+  tfetch -C art=blue,art2=yellow
   tfetch --ascii ~/art.txt -l below
   tfetch -l above
   tfetch --enable title os date time
@@ -306,20 +375,26 @@ set_layout() {
     esac
 }
 
-# Set the colors of the ASCII art, the titles and the output, in that order
-# The art value can hold several colors separated by commas, for the {1} to {9} markers
+# Set colors from ROLE=COLOR pairs separated by commas, a later pair wins
 set_colors() {
-    BANNER_COLORS=()
-    IFS=, read -ra BANNER_COLORS <<<"${1:-}"
-    HEADING_COLOR=${2:-}
-    VALUE_COLOR=${3:-}
-}
-
-# Split "art:titles:output" into the three colors, used by --color=
-set_colors_text() {
-    local -a roles
-    IFS=: read -ra roles <<<"$1"
-    set_colors "${roles[@]}"
+    local -a pairs
+    local pair role value
+    IFS=, read -ra pairs <<<"$1"
+    for pair in "${pairs[@]}"; do
+        trim "$pair"
+        pair=$REPLY
+        [[ -n $pair ]] || continue
+        [[ $pair == *=* ]] \
+            || die "invalid color setting '$pair' (use ROLE=COLOR, for example art=blue)." 2
+        trim "${pair%%=*}"
+        role=${REPLY,,}
+        trim "${pair#*=}"
+        value=$REPLY
+        [[ " ${COLOR_ROLES[*]} " == *" $role "* ]] \
+            || die "unknown color role '$role' (use art, icon, label or output)." 2
+        color_to_seq "$value" || invalid_color "$role" "$value"
+        COLORS[$role]=$REPLY
+    done
 }
 
 # Accept a short text without control characters between a label and its value
@@ -406,11 +481,8 @@ add_config_option() {
     case $key in
         color)
             [[ -n $value ]] || die "$where: '$key' needs a value." 2
-            # Spaces separate the art, titles and output colors
-            while [[ $value == *"  "* ]]; do
-                value=${value//  / }
-            done
-            CONFIG_ARGS+=("--color=${value// /:}")
+            # Spaces and commas both separate the ROLE=COLOR pairs
+            CONFIG_ARGS+=("--color=${value// /,}")
             ;;
         disable|enable)
             [[ -n $value ]] || die "$where: '$key' needs a value." 2
@@ -420,20 +492,11 @@ add_config_option() {
             [[ -n $value ]] || die "$where: '$key' needs a value." 2
             CONFIG_ARGS+=("--$key=${value/#\~\//${HOME:-}/}")
             ;;
-        icon)
-            # yes or no, anything else is the color of the icons
-            case ${value,,} in
-                true|yes|on|1) CONFIG_ARGS+=("--icon") ;;
-                false|no|off|0) ;;
-                "") die "$where: 'icon' needs a value." 2 ;;
-                *) CONFIG_ARGS+=("--icon=$value") ;;
-            esac
-            ;;
         layout|separator|quote)
             [[ -n $value ]] || die "$where: '$key' needs a value." 2
             CONFIG_ARGS+=("--$key=$value")
             ;;
-        all|palette|clear|off|upper|bar|percent)
+        all|palette|clear|off|upper|bar|percent|icon)
             case ${value,,} in
                 true|yes|on|1) CONFIG_ARGS+=("--$key") ;;
                 false|no|off|0) ;;
@@ -478,7 +541,6 @@ load_config() {
 
 parse_args() {
     local opt
-    local -a colors
     while (( $# )); do
         case $1 in
             -p|--palette)  SHOW_PALETTE=1 ;;
@@ -521,17 +583,16 @@ parse_args() {
             -C|--color)
                 opt=$1
                 shift
-                # Take up to three colors: ASCII art, titles and output
-                colors=()
-                while (( $# && ${#colors[@]} < 3 )) && [[ $1 != -* ]]; do
-                    colors+=("$1")
+                # Take every ROLE=COLOR argument up to the next option
+                (( $# )) && [[ $1 == *=* && $1 != -* ]] \
+                    || die "option '$opt' requires ROLE=COLOR pairs, for example art=blue,label=green." 2
+                while (( $# )) && [[ $1 == *=* && $1 != -* ]]; do
+                    set_colors "$1"
                     shift
                 done
-                (( ${#colors[@]} )) || die "option '$opt' requires a color." 2
-                set_colors "${colors[@]}"
                 continue
                 ;;
-            --color=*)     set_colors_text "${1#*=}" ;;
+            --color=*)     set_colors "${1#*=}" ;;
             --ascii)
                 (( $# >= 2 )) && [[ $2 != -* ]] || die "option '$1' requires a name or a file path." 2
                 set_art "$2"
@@ -550,18 +611,7 @@ parse_args() {
             --layout=*)    set_layout "${1#*=}" ;;
             -c|--clear)    CLEAR_SCREEN=1 ;;
             --upper)       UPPER_LABELS=1 ;;
-            --icon)
-                SHOW_ICONS=1
-                # An optional color for the icons
-                if (( $# >= 2 )) && [[ $2 != -* ]]; then
-                    ICON_COLOR=$2
-                    shift
-                fi
-                ;;
-            --icon=*)
-                SHOW_ICONS=1
-                ICON_COLOR=${1#*=}
-                ;;
+            --icon)        SHOW_ICONS=1 ;;
             --separator)
                 (( $# >= 2 )) || die "option '$1' requires a text." 2
                 set_separator "$2"
@@ -607,6 +657,8 @@ color_to_seq() {
         printf -v REPLY '38;5;%d' "$((10#$value))"
     elif [[ $value =~ ^[0-9]+(;[0-9]+)+$ ]]; then
         REPLY=$value
+    elif [[ $value =~ ^[a-z0-9_]+$ && $XTERM_NAMES =~ [[:space:]]$value:([0-9]+)[[:space:]] ]]; then
+        REPLY="38;5;${BASH_REMATCH[1]}"
     else
         return 1
     fi
@@ -617,48 +669,39 @@ invalid_color() {
     die "invalid $1 color '$2' (use a name like red, 0-255 or an SGR sequence like 1;31)." 2
 }
 
-# Build the styles of the titles, the output and the ASCII art from the validated colors
-# Titles and ASCII art are bold, the output is not
+# Build the styles of the labels, the output, the icons and the ASCII art from COLORS
+# Labels and ASCII art are bold, the output and the icons are not
 build_styles() {
-    local i color
+    local i role
     HEADING=$BOLD
     VALUE_STYLE=""
     ICON_STYLE=""
     BANNER_STYLES=()
 
-    if [[ -n $HEADING_COLOR ]]; then
-        color_to_seq "$HEADING_COLOR" || invalid_color "title" "$HEADING_COLOR"
-        if (( USE_COLOR )); then
-            HEADING+=$'\e'"[${REPLY}m"
+    if (( USE_COLOR )); then
+        if [[ -n ${COLORS[label]:-} ]]; then
+            HEADING+=$'\e'"[${COLORS[label]}m"
         fi
-    fi
+        if [[ -n ${COLORS[output]:-} ]]; then
+            VALUE_STYLE=$'\e'"[${COLORS[output]}m"
+        fi
 
-    if [[ -n $VALUE_COLOR ]]; then
-        color_to_seq "$VALUE_COLOR" || invalid_color "output" "$VALUE_COLOR"
-        if (( USE_COLOR )); then
-            VALUE_STYLE=$'\e'"[${REPLY}m"
+        # The icons take the color of the output unless they have their own
+        ICON_STYLE=$VALUE_STYLE
+        if [[ -n ${COLORS[icon]:-} ]]; then
+            ICON_STYLE=$'\e'"[${COLORS[icon]}m"
         fi
-    fi
 
-    # The icons take the color of the output unless they have their own
-    ICON_STYLE=$VALUE_STYLE
-    if [[ -n $ICON_COLOR ]]; then
-        color_to_seq "$ICON_COLOR" || invalid_color "icon" "$ICON_COLOR"
-        if (( USE_COLOR )); then
-            ICON_STYLE=$'\e'"[${REPLY}m"
-        fi
+        for i in 1 2 3 4 5 6 7 8 9; do
+            role=art
+            if (( i > 1 )); then
+                role=art$i
+            fi
+            if [[ -n ${COLORS[$role]:-} ]]; then
+                BANNER_STYLES[i]=$BOLD$'\e'"[${COLORS[$role]}m"
+            fi
+        done
     fi
-
-    (( ${#BANNER_COLORS[@]} <= 9 )) || die "at most nine ASCII art colors are supported." 2
-    for (( i = 0; i < ${#BANNER_COLORS[@]}; i++ )); do
-        color=${BANNER_COLORS[i]}
-        # An empty color keeps the base color for its marker
-        [[ -n $color ]] || continue
-        color_to_seq "$color" || invalid_color "ASCII art" "$color"
-        if (( USE_COLOR )); then
-            BANNER_STYLES[i + 1]=$BOLD$'\e'"[${REPLY}m"
-        fi
-    done
     BANNER_STYLE=${BANNER_STYLES[1]:-}
 }
 
@@ -953,7 +996,7 @@ format_usage() {
     format_kib "$used"
     text=$REPLY
     format_kib "$total"
-    text+=" / $REPLY"
+    text+="/$REPLY"
 
     if (( total > 0 )); then
         pct=$(( used * 100 / total ))
@@ -996,7 +1039,7 @@ get_memory() {
     if [[ $total =~ ^[0-9]+$ && $avail =~ ^[0-9]+$ ]]; then
         format_usage $(( total - avail )) "$total"
     else
-        REPLY="? / ?"
+        REPLY="?/?"
     fi
 }
 
@@ -1116,7 +1159,7 @@ get_disk() {
     if [[ $total =~ ^[0-9]+$ && $used =~ ^[0-9]+$ ]]; then
         format_usage "$used" "$total"
     else
-        REPLY="? / ?"
+        REPLY="?/?"
     fi
     if [[ -n $tag ]]; then
         REPLY="$tag: $REPLY"
@@ -1257,7 +1300,7 @@ doctor_memory() {
     if { read -r key rest </proc/meminfo; } 2>/dev/null; then
         doctor_line ok memory "/proc/meminfo"
     else
-        doctor_line fail memory "/proc/meminfo cannot be read, ? / ? is shown"
+        doctor_line fail memory "/proc/meminfo cannot be read, ?/? is shown"
     fi
 }
 
@@ -1267,7 +1310,7 @@ doctor_disk() {
     if [[ -n $out ]]; then
         doctor_line ok disk "df on ${HOME:-/}"
     else
-        doctor_line fail disk "df gave no result, ? / ? is shown"
+        doctor_line fail disk "df gave no result, ?/? is shown"
     fi
 }
 
