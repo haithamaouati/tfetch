@@ -3,6 +3,7 @@
 **tfetch**: A tiny system info script for Termux, written in pure Bash.
 
 ![tfetch screenshot](.screenshots/screenshot.png)
+![tfetch screenshot custom](.screenshots/screenshot_custom.png)
 
 ## Table of Contents
 
